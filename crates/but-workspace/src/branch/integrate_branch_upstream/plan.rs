@@ -3,19 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context as _, Result, bail};
-use bstr::BStr;
-use but_core::{
-    ChangeId, RefMetadata, RepositoryExt,
-    commit::{add_conflict_markers, write_conflicted_tree},
-};
+use but_core::{ChangeId, RefMetadata, RepositoryExt};
 use but_error::bail_precondition;
-use but_rebase::{
-    commit::DateMode,
-    graph_rebase::{
-        Editor, LookupStep, Selector, Step,
-        merge_commit_changes::MergeCommitChangesOutcome,
-        mutate::{SegmentDelimiter, SelectorSet},
-    },
+use but_rebase::graph_rebase::{
+    Editor, LookupStep, Selector, Step,
+    mutate::Reconnect,
+    selector::{SelectorSet, StepRange},
 };
 
 use crate::graph_manipulation::{
@@ -211,7 +204,7 @@ pub(super) enum PreparedIntegrationStep {
 ///
 /// Returns the normalized execution plan used by later graph-building helpers.
 pub(super) fn prepare_integration_steps_for_editor<M: RefMetadata>(
-    editor: &Editor<'_, '_, M>,
+    editor: &Editor<'_, M>,
     steps: &[InteractiveIntegrationStep],
 ) -> Result<Vec<PreparedIntegrationStep>> {
     let mut prepared = Vec::with_capacity(steps.len());
@@ -247,9 +240,9 @@ pub(super) fn prepare_integration_steps_for_editor<M: RefMetadata>(
 }
 
 /// Precompute the squash payload from the current editor/repository state,
-/// before later integration graph mutations can rewire step-graph ancestry.
+/// before later integration graph mutations can rewire commit-graph ancestry.
 fn prepare_squash_step_for_editor<M: RefMetadata>(
-    editor: &Editor<'_, '_, M>,
+    editor: &Editor<'_, M>,
     commit_ids: &[gix::ObjectId],
     message: Option<&str>,
 ) -> Result<gix::ObjectId> {
@@ -302,41 +295,16 @@ fn prepare_squash_step_for_editor<M: RefMetadata>(
     let tip_commit_id = *ordered_commit_ids
         .last()
         .expect("validated non-empty squash commit list");
-    let mut squashed_commit = editor.find_commit(tip_commit_id)?;
-    squashed_commit.inner.parents = vec![squashed_parent].into();
+    let squashed_commit = editor.find_commit(tip_commit_id)?;
     let commit_message = message
         .map(|message| message.as_bytes().to_vec())
         .unwrap_or_else(|| Vec::from(squashed_commit.message.clone()));
-    apply_merge_commit_changes_outcome(
-        editor.repo(),
-        &mut squashed_commit,
+    editor.new_squashed_commit(
+        squashed_commit,
+        vec![squashed_parent],
         merge_outcome,
         commit_message,
-    )?;
-
-    editor.new_commit(squashed_commit, DateMode::CommitterUpdateAuthorKeep)
-}
-
-fn apply_merge_commit_changes_outcome(
-    repo: &gix::Repository,
-    commit: &mut but_core::CommitOwned,
-    outcome: MergeCommitChangesOutcome,
-    message: Vec<u8>,
-) -> Result<()> {
-    if let Some(conflict) = outcome.conflict {
-        commit.tree = write_conflicted_tree(
-            repo,
-            outcome.tree_id,
-            &conflict.tree_expression,
-            &conflict.conflict_entries,
-        )?;
-        commit.message = add_conflict_markers(BStr::new(&message));
-    } else {
-        commit.tree = outcome.tree_id;
-        commit.message = message.into();
-    }
-
-    Ok(())
+    )
 }
 
 /// Builds and inserts the integrated commit chain under `ref_name` down to the last step.
@@ -348,13 +316,13 @@ fn apply_merge_commit_changes_outcome(
 /// `steps` is the prepared execution plan to insert under `ref_name`, ending
 /// at the deepest rebuilt parent step.
 ///
-/// Returns the delimiter spanning from the reference node to the deepest
+/// Returns the range spanning from the reference node to the deepest
 /// inserted parent.
 pub(crate) fn integration_steps_into_segment_nodes<M: RefMetadata>(
-    editor: &mut Editor<'_, '_, M>,
+    editor: &mut Editor<'_, M>,
     ref_name: &gix::refs::FullNameRef,
     steps: &[PreparedIntegrationStep],
-) -> Result<SegmentDelimiter<Selector, Selector>> {
+) -> Result<StepRange<Selector, Selector>> {
     // Step 1: We interpret the integration steps and transform them into graph steps disconnected from their parents.
     // We disconnect them in order to be able to allow for reordering.
     let segment_steps = integration_steps_to_segment_steps_for_editor(editor, ref_name, steps)?;
@@ -377,7 +345,7 @@ pub(crate) fn integration_steps_into_segment_nodes<M: RefMetadata>(
         parent_most = connect_parent_step(editor, parent_most, step)?;
     }
 
-    Ok(SegmentDelimiter {
+    Ok(StepRange {
         child: child_most,
         parent: parent_most,
     })
@@ -396,7 +364,7 @@ pub(crate) fn integration_steps_into_segment_nodes<M: RefMetadata>(
 /// Returns the graph steps to insert, starting with a reference step and then
 /// the parent chain steps in insertion order.
 fn integration_steps_to_segment_steps_for_editor<M: RefMetadata>(
-    editor: &mut Editor<'_, '_, M>,
+    editor: &mut Editor<'_, M>,
     ref_name: &gix::refs::FullNameRef,
     steps: &[PreparedIntegrationStep],
 ) -> Result<Vec<Step>> {
@@ -408,12 +376,8 @@ fn integration_steps_to_segment_steps_for_editor<M: RefMetadata>(
                 out.push(existing_or_new_pick_step(editor, *commit_id)?);
             }
             PreparedIntegrationStep::Merge { commit_id } => {
-                let mut merge_commit = editor.empty_commit()?;
-                merge_commit.message = format!("Merge {commit_id} into previous commit").into();
-                let merge_commit = editor.new_commit(
-                    merge_commit,
-                    but_rebase::commit::DateMode::CommitterKeepAuthorKeep,
-                )?;
+                let merge_commit =
+                    editor.new_merge_commit(format!("Merge {commit_id} into previous commit"))?;
                 let preserved_parents = editor
                     .find_commit(*commit_id)?
                     .inner
@@ -428,7 +392,10 @@ fn integration_steps_to_segment_steps_for_editor<M: RefMetadata>(
                 pick.preserved_parents = Some(preserved_parents);
                 let commit_to_merge = editor.add_step(commit_to_merge)?;
                 let merge_commit = editor.add_step(Step::new_untracked_pick(merge_commit))?;
-                editor.add_edge(merge_commit, commit_to_merge, 1)?;
+                // The merged side is the merge's only parent for now; the rebuilt chain's
+                // parent prepends at parent number 0 later (`connect_parent_step`), shifting it to
+                // the merge-side lane.
+                editor.insert_edge(merge_commit, commit_to_merge, 0)?;
                 out.push(editor.lookup_step(merge_commit)?);
             }
         }
@@ -449,19 +416,19 @@ fn integration_steps_to_segment_steps_for_editor<M: RefMetadata>(
 /// selected parent edges, or a brand-new pick step when the commit is not yet
 /// selectable in the editor.
 fn existing_or_new_pick_step<M: RefMetadata>(
-    editor: &mut Editor<'_, '_, M>,
+    editor: &mut Editor<'_, M>,
     commit_id: gix::ObjectId,
 ) -> Result<Step> {
     if let Some(existing) = editor.try_select_commit(commit_id) {
         let parents_to_disconnect = determine_parent_selector(editor, existing)?;
-        editor.disconnect_segment_from(
-            SegmentDelimiter {
+        editor.disconnect_range_from(
+            StepRange {
                 child: existing,
                 parent: existing,
             },
             SelectorSet::None,
             parents_to_disconnect,
-            true,
+            Reconnect::Skip,
         )?;
 
         // The integration rebuilds this commit onto new parents, so it must be

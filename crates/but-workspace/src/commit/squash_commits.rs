@@ -2,20 +2,16 @@
 
 use anyhow::{Result, bail};
 use but_core::{RefMetadata, RepositoryExt};
-use but_rebase::{
-    commit::DateMode,
-    graph_rebase::{
-        Editor, LookupStep as _, Selector, Step, SuccessfulRebase, ToCommitSelector,
-        merge_commit_changes::MergeCommitChangesOutcome,
-        mutate::{SegmentDelimiter, SelectorSet},
-    },
+use but_rebase::graph_rebase::{
+    Editor, LookupStep as _, Selector, Step, SuccessfulRebase, ToCommitSelector,
+    merge_commit_changes::MergeCommitChangesOutcome,
 };
 
 /// The result of a squash_commits operation.
 #[derive(Debug)]
-pub struct SquashCommitsOutcome<'ws, 'meta, M: RefMetadata> {
+pub struct SquashCommitsOutcome<'meta, M: RefMetadata> {
     /// The successful rebase result.
-    pub rebase: SuccessfulRebase<'ws, 'meta, M>,
+    pub rebase: SuccessfulRebase<'meta, M>,
     /// Selector pointing to the squashed replacement commit.
     pub commit_selector: Selector,
 }
@@ -50,30 +46,28 @@ fn push_message_with_spacing(combined: &mut Vec<u8>, message: &[u8]) {
 ///
 /// Returns the updated editor and the selector that now points to the squashed
 /// commit.
-fn construct_new_squashed_commit<'ws, 'meta, M: RefMetadata>(
-    mut editor: Editor<'ws, 'meta, M>,
+fn construct_new_squashed_commit<'meta, M: RefMetadata>(
+    mut editor: Editor<'meta, M>,
     squashed_tree: MergeCommitChangesOutcome,
     target_commit_id: Selector,
     combined_message: Vec<u8>,
-) -> Result<(Editor<'ws, 'meta, M>, Selector)> {
+) -> Result<(Editor<'meta, M>, Selector)> {
     let (target_selector, target_commit) = editor.find_selectable_commit(target_commit_id)?;
     let target_parent_ids = parent_commit_ids(&editor, target_selector)?;
 
-    let new_commit = {
-        let mut squashed_commit = target_commit.clone();
-        squashed_commit.inner.parents = target_parent_ids.into();
-        squashed_commit.tree = squashed_tree.tree_id;
-        squashed_commit.message = combined_message.into();
-        editor.new_commit(squashed_commit, DateMode::CommitterUpdateAuthorKeep)?
-    };
-
+    let new_commit = editor.new_squashed_commit(
+        target_commit.clone(),
+        target_parent_ids,
+        squashed_tree,
+        combined_message,
+    )?;
     editor.replace(target_selector, Step::new_pick(new_commit))?;
 
     Ok((editor, target_selector))
 }
 
 fn parent_commit_ids<M: RefMetadata>(
-    editor: &Editor<'_, '_, M>,
+    editor: &Editor<'_, M>,
     selector: Selector,
 ) -> Result<Vec<gix::ObjectId>> {
     let mut parents = editor.direct_parents(selector)?;
@@ -134,12 +128,12 @@ but_schemars::register_sdk_type!(MessageCombinationStrategy);
 /// Subject messages are appended in the order they are provided, with at least
 /// one blank line between non-empty message blocks.
 ///
-pub fn squash_commits<'ws, 'meta, M: RefMetadata, S: ToCommitSelector, T: ToCommitSelector>(
-    editor: Editor<'ws, 'meta, M>,
+pub fn squash_commits<'meta, M: RefMetadata, S: ToCommitSelector, T: ToCommitSelector>(
+    editor: Editor<'meta, M>,
     subjects: Vec<S>,
     target_commit: T,
     how_to_combine_messages: MessageCombinationStrategy,
-) -> Result<SquashCommitsOutcome<'ws, 'meta, M>> {
+) -> Result<SquashCommitsOutcome<'meta, M>> {
     let mut seen_subjects = std::collections::HashSet::with_capacity(subjects.len());
 
     if subjects.is_empty() {
@@ -199,13 +193,7 @@ pub fn squash_commits<'ws, 'meta, M: RefMetadata, S: ToCommitSelector, T: ToComm
 
     let mut editor = editor;
     for commit_selector in subject_selectors {
-        let delimiter = SegmentDelimiter {
-            child: commit_selector,
-            parent: commit_selector,
-        };
-        editor.disconnect_segment_from(delimiter, SelectorSet::All, SelectorSet::All, false)?;
-        let (selector, _) = editor.find_selectable_commit(commit_selector)?;
-        editor.replace(selector, Step::None)?;
+        editor.remove_commit(commit_selector)?;
     }
 
     // Removing a subject that sits below the target rewrites every commit above it, including

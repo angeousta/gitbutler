@@ -1,5 +1,5 @@
 use but_core::{DryRun, ref_metadata::ProjectMeta};
-use but_rebase::graph_rebase::mutate::{InsertSide, RelativeTo};
+use but_rebase::graph_rebase::{mutate::InsertSide, selector::RelativeTo};
 use but_testsupport::{CommandExt, git_at_dir, open_repo};
 use gitbutler_oplog::OplogExt as _;
 

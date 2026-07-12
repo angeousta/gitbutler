@@ -6,12 +6,10 @@ use anyhow::{Context, Result, bail};
 
 use but_core::{RefMetadata, branch::unique_canned_refname, ref_metadata::ProjectMeta};
 use but_graph::workspace::commit::is_managed_workspace_by_message;
-use but_rebase::{
-    commit::DateMode,
-    graph_rebase::{
-        Editor, LookupStep, Pick, Selector, Step, SuccessfulRebase, ToSelector,
-        mutate::{InsertSide, RelativeTo, SegmentDelimiter, SelectorSet},
-    },
+use but_rebase::graph_rebase::{
+    Editor, LookupStep, Pick, Selector, Step, SuccessfulRebase, ToSelector,
+    mutate::{InsertSide, Reconnect},
+    selector::{RelativeTo, SelectorSet, StepRange},
 };
 
 use crate::changeset::compute_similarity_by_commit_ids;
@@ -48,13 +46,13 @@ pub struct ReviewIntegrationHint {
 }
 
 /// The outcome of integrating upstream
-pub struct IntegrateUpstreamOutcome<'ws, 'meta, M: RefMetadata> {
+pub struct IntegrateUpstreamOutcome<'meta, M: RefMetadata> {
     /// The updated workspace metadata.
     pub ws_meta: Option<but_core::ref_metadata::Workspace>,
     /// The updated project metadata.
     pub project_meta: ProjectMeta,
     /// The rebased outcome.
-    pub rebase: SuccessfulRebase<'ws, 'meta, M>,
+    pub rebase: SuccessfulRebase<'meta, M>,
 }
 
 #[derive(Clone, Debug)]
@@ -147,27 +145,27 @@ struct Stack {
 ///   and those that are. These edges get replaced with edges to `target.ref`
 /// - We replace all steps marked as `content_integrated` that are not
 ///   `historically_integrated` with `None` steps.
-pub fn integrate_upstream<'ws, 'meta, M: RefMetadata>(
-    workspace: &'ws mut but_graph::Workspace,
+pub fn integrate_upstream<'meta, M: RefMetadata>(
+    workspace: &but_graph::Workspace,
     meta: &'meta mut M,
     project_meta: ProjectMeta,
     repo: &gix::Repository,
     updates: Vec<BottomUpdate>,
-) -> Result<IntegrateUpstreamOutcome<'ws, 'meta, M>> {
+) -> Result<IntegrateUpstreamOutcome<'meta, M>> {
     integrate_upstream_with_hints(workspace, meta, project_meta, repo, updates, &[])
 }
 
 /// Like [`integrate_upstream()`], but accepts merged-review-derived integration
 /// anchors to classify additional integrated history.
-pub fn integrate_upstream_with_hints<'ws, 'meta, M: RefMetadata>(
-    workspace: &'ws mut but_graph::Workspace,
+pub fn integrate_upstream_with_hints<'meta, M: RefMetadata>(
+    workspace: &but_graph::Workspace,
     meta: &'meta mut M,
     project_meta: ProjectMeta,
     repo: &gix::Repository,
     updates: Vec<BottomUpdate>,
     review_hints: &[ReviewIntegrationHint],
-) -> Result<IntegrateUpstreamOutcome<'ws, 'meta, M>> {
-    if matches!(workspace.kind, but_graph::workspace::WorkspaceKind::AdHoc)
+) -> Result<IntegrateUpstreamOutcome<'meta, M>> {
+    if matches!(workspace.kind(), but_graph::workspace::WorkspaceKind::AdHoc)
         && workspace.ref_name().is_none()
     {
         bail!("Operation not possible while HEAD is detached");
@@ -183,11 +181,10 @@ pub fn integrate_upstream_with_hints<'ws, 'meta, M: RefMetadata>(
         .context("Cannot update a workspace with no target ref")?;
     let target_ref_commit = repo.find_reference(&target_ref.ref_name)?.id();
 
-    let entrypoint = workspace.graph.entrypoint()?;
-    let head_commit = entrypoint
-        .commit()
+    let head_commit = workspace
+        .entrypoint_commit_id()?
         .context("Cannot update workspace without head commit")?;
-    let head_commit = repo.find_commit(head_commit.id)?;
+    let head_commit = repo.find_commit(head_commit)?;
     let head_commit_id = head_commit.id;
     let head_is_workspace_commit = is_managed_workspace_by_message(head_commit.message_raw()?);
     let direct_checkout_head_ref_name = if head_is_workspace_commit {
@@ -196,9 +193,9 @@ pub fn integrate_upstream_with_hints<'ws, 'meta, M: RefMetadata>(
         repo.head_name()?
     };
 
-    // The editor contains every segment in the graph; the target ref's segment
+    // The editor contains every commit in the graph; the target ref's step
     // is reachable from HEAD and so is mutable by default.
-    let mut editor = Editor::create(workspace, meta, repo)?;
+    let mut editor = Editor::for_workspace(workspace, meta, repo)?;
 
     let updates_with_selectors = updates
         .iter()
@@ -217,11 +214,15 @@ pub fn integrate_upstream_with_hints<'ws, 'meta, M: RefMetadata>(
         head_commit,
         head_is_workspace_commit,
         &editor,
-        from_target_sha,
-        from_target_ref,
-        target_sha,
-        target_ref.ref_name.as_ref(),
-        target_ref_commit.detach(),
+        TargetReach {
+            from_sha: from_target_sha,
+            from_ref: from_target_ref,
+        },
+        TargetRef {
+            sha: target_sha,
+            ref_name: target_ref.ref_name.as_ref(),
+            ref_commit: target_ref_commit.detach(),
+        },
         review_hints,
     )?;
 
@@ -253,12 +254,12 @@ pub fn integrate_upstream_with_hints<'ws, 'meta, M: RefMetadata>(
 
             while let Some(tip) = tips.pop() {
                 for c in editor
-                    .direct_children(tip)?
+                    .position_children(tip)?
                     .iter()
-                    .filter_map(|(c, _)| stack.nodes.contains_key(c).then_some(*c))
+                    .filter(|c| stack.nodes.contains_key(*c))
                 {
-                    if seen.insert(c) {
-                        tips.push(c);
+                    if seen.insert(*c) {
+                        tips.push(*c);
                     }
                 }
             }
@@ -277,6 +278,12 @@ pub fn integrate_upstream_with_hints<'ws, 'meta, M: RefMetadata>(
     let workspace_commit_selector = head_is_workspace_commit
         .then(|| editor.select_commit(head_commit_id))
         .transpose()?;
+    // Captured BEFORE the removals below: the replacement stack inherits the id of the stack it
+    // stands in for, so it takes over that slot rather than minting a fresh identity — and, being
+    // recorded rather than generated, it stays stable across runs.
+    let retired_stack_id = ws_meta
+        .as_ref()
+        .and_then(|m| m.stacks.iter().find(|s| s.is_in_workspace()).map(|s| s.id));
     let mut fully_integrated_workspace_parents = HashSet::new();
     let mut direct_checkout_replacement_ref: Option<(Selector, gix::refs::FullName)> = None;
     for stack in &stacks {
@@ -343,30 +350,98 @@ pub fn integrate_upstream_with_hints<'ws, 'meta, M: RefMetadata>(
         }
     }
 
+    // A DECLARED branch whose REFERENCE has ended up inside the target's own history has landed:
+    // the merge holds nothing of its own for it anymore. Such a reference never joins a stack —
+    // collection stops at the target's territory, which is exactly where it now sits — so the
+    // per-stack cleanup above can never reach it, and `but pull` kept telling the user to run
+    // `but pull`. The target's own local branch is excluded: it is not a feature branch that
+    // landed, it is the thing others land into.
+    // Recomputed here, not reused from above: the rewiring since then changed what the target
+    // reaches.
+    let target_territory = traverse_nodes(&editor, target_ref_selector)?;
+    // Only references the CALLER NAMED. A stack is pruned when it was selected, never merely
+    // because it is integrated (`non_bottom_update_selector_does_not_prune_fully_integrated_stack`)
+    // — this sweep is the same rule for a branch that never reached a stack, so it needs the same
+    // consent. Matching by name: the declaration lists its branches by name, not by position.
+    let named_by_caller: HashSet<&gix::refs::FullNameRef> = updates
+        .iter()
+        .filter_map(|u| match &u.selector {
+            RelativeTo::Reference(name) => Some(name.as_ref()),
+            RelativeTo::Commit(_) => None,
+        })
+        .collect();
+    let landed = ws_meta
+        .as_ref()
+        .filter(|_| !named_by_caller.is_empty())
+        .map(|m| {
+            m.stacks
+                .iter()
+                .filter(|s| s.is_in_workspace())
+                .flat_map(|s| &s.branches)
+                .map(|b| b.ref_name.clone())
+                .filter(|rn| rn.as_ref() != target_ref.ref_name.as_ref())
+                .filter(|rn| !is_target_local_branch(rn.as_ref(), target_ref.ref_name.as_ref()))
+                .filter(|rn| named_by_caller.contains(rn.as_ref()))
+                .filter_map(|rn| {
+                    let sel = rn.clone().to_selector(&editor).ok()?;
+                    target_territory.contains(&sel).then_some((rn, sel))
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for (ref_name, selector) in landed {
+        if let Some(ws_meta) = ws_meta.as_mut() {
+            ws_meta.remove_segment(ref_name.as_ref());
+        }
+        if should_delete_integrated_local_branch(ref_name.as_ref()) {
+            editor.replace(selector, Step::None)?;
+        }
+    }
+
+    // NEVER STRAND THE USER (see the crate docs). Integration is one of the two ways to end up
+    // with nothing: if it took the last stack, a fresh branch at the target stands in its place, so
+    // the user keeps somewhere to work and the merge keeps a stack to hold. Mirrors the
+    // direct-checkout fallback above, which does the same for a plain checkout whose branch landed.
+    // The other way is unapply, refused in `but-api` rather than here.
+    if head_is_workspace_commit
+        && let Some(ws_meta) = ws_meta.as_mut()
+        && !ws_meta.stacks.iter().any(|s| s.is_in_workspace())
+    {
+        let refname = unique_canned_refname(repo)?;
+        let selector = editor.add_step(Step::new_reference(refname.clone()))?;
+        preserve_pick_parents(&mut editor, target_ref_commit_selector)?;
+        editor.insert_edge(selector, target_ref_commit_selector, 0)?;
+        ws_meta.add_or_insert_new_stack_if_not_present(
+            refname.as_ref(),
+            None,
+            but_core::ref_metadata::WorkspaceCommitRelation::Merged,
+            |_| retired_stack_id.unwrap_or_else(but_core::ref_metadata::StackId::generate),
+        );
+    }
+
     // Disconnect all stack heads from the workspace commit, if any.
     if let Some(workspace_commit_selector) = workspace_commit_selector {
         for selector in &fully_integrated_workspace_parents {
-            editor.remove_edges(workspace_commit_selector, *selector)?;
+            editor.detach(workspace_commit_selector, *selector)?;
         }
         let direct_parents = editor.direct_parents(workspace_commit_selector)?;
         match direct_parents.as_slice() {
-            [(parent_selector, parent_order)]
+            [(parent_selector, _)]
                 if fully_integrated_workspace_parents.is_empty()
                     && selector_commit_id(&editor, *parent_selector)? == Some(target_sha)
                     && target_sha != target_ref_commit.detach() =>
             {
                 // Only parent is the old target sha, and that's not the latest tip of the target ref.
                 // We need to reparent it onto the latest target ref.
-                editor.remove_edges(workspace_commit_selector, *parent_selector)?;
-                editor.add_edge(
+                editor.reparent_edges(
                     workspace_commit_selector,
+                    *parent_selector,
                     target_ref_selector,
-                    *parent_order,
                 )?;
             }
             [] if !fully_integrated_workspace_parents.is_empty() => {
                 // Orphaned workspace, reparent onto the target ref.
-                editor.add_edge(workspace_commit_selector, target_ref_selector, 0)?;
+                editor.insert_edge(workspace_commit_selector, target_ref_selector, 0)?;
             }
             _ => {}
         }
@@ -386,16 +461,14 @@ pub fn integrate_upstream_with_hints<'ws, 'meta, M: RefMetadata>(
                 Step::Reference { .. } => InsertSide::Below,
             };
 
-            let mut merge_commit = editor.empty_commit()?;
-            merge_commit.message = format!("Merge {} into merge", target_ref.ref_name).into();
             let merge_commit =
-                editor.new_commit(merge_commit, DateMode::CommitterKeepAuthorKeep)?;
+                editor.new_merge_commit(format!("Merge {} into merge", target_ref.ref_name))?;
             let merge_commit = editor.insert(
                 *head,
                 Step::Pick(Pick::new_untracked_pick(merge_commit)),
                 insert_side,
             )?;
-            editor.add_edge(merge_commit, target_ref_selector, 1)?;
+            editor.insert_edge(merge_commit, target_ref_selector, 1)?;
         } else {
             let mut edges_to_replace = HashSet::new();
 
@@ -437,13 +510,7 @@ pub fn integrate_upstream_with_hints<'ws, 'meta, M: RefMetadata>(
             }
 
             for (child, parent) in edges_to_replace {
-                let removed = editor.remove_edges(child, parent)?;
-                // Add back the lowest ordered parent that was removed.
-                // We could add back multiple, but it's likely unintentional
-                // that there were two parents in the first place.
-                if let Some(removed) = removed.iter().min() {
-                    editor.add_edge(child, target_ref_selector, *removed)?;
-                }
+                editor.reparent_edges(child, parent, target_ref_selector)?;
             }
         }
     }
@@ -457,23 +524,36 @@ pub fn integrate_upstream_with_hints<'ws, 'meta, M: RefMetadata>(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_stacks<'ws, 'meta, M: RefMetadata>(
+/// The integration target's coordinates: its recorded sha, its ref, and the ref's current
+/// commit — bundled so the two same-typed object ids can't be transposed across the helpers
+/// that compare one against the other.
+#[derive(Clone, Copy)]
+struct TargetRef<'a> {
+    sha: gix::ObjectId,
+    ref_name: &'a gix::refs::FullNameRef,
+    ref_commit: gix::ObjectId,
+}
+
+/// The graph selectors reachable from the target's sha and from its ref — the stack walk's
+/// two stop-sets, bundled so the pair can't be swapped at the call.
+struct TargetReach {
+    from_sha: HashSet<Selector>,
+    from_ref: HashSet<Selector>,
+}
+
+fn collect_stacks<'meta, M: RefMetadata>(
     head_commit: gix::Commit<'_>,
     head_is_workspace_commit: bool,
-    editor: &Editor<'ws, 'meta, M>,
-    from_target_sha: HashSet<Selector>,
-    from_target_ref: HashSet<Selector>,
-    target_sha: gix::ObjectId,
-    target_ref_name: &gix::refs::FullNameRef,
-    target_ref_commit: gix::ObjectId,
+    editor: &Editor<'meta, M>,
+    reach: TargetReach,
+    target: TargetRef<'_>,
     review_hints: &[ReviewIntegrationHint],
 ) -> Result<Vec<Stack>> {
     let mut stacks = if head_is_workspace_commit {
         editor
-            .direct_parents(head_commit.id)?
+            .position_parents(head_commit.id)?
             .into_iter()
-            .map(|(c, _)| Stack {
+            .map(|c| Stack {
                 to_merge: false,
                 nodes: HashMap::from([(c, AnnotatedNode::new())]),
                 heads: HashSet::from([c]),
@@ -493,8 +573,8 @@ fn collect_stacks<'ws, 'meta, M: RefMetadata>(
         let mut tips = stack.nodes.keys().copied().collect::<Vec<_>>();
 
         while let Some(tip) = tips.pop() {
-            for (parent, _order) in editor.direct_parents(tip)? {
-                if from_target_sha.contains(&parent) {
+            for parent in editor.position_parents(tip)? {
+                if reach.from_sha.contains(&parent) {
                     continue;
                 }
 
@@ -519,12 +599,13 @@ fn collect_stacks<'ws, 'meta, M: RefMetadata>(
         output_stacks.push(out);
     }
 
-    let upstream_selectors = from_target_ref
+    let upstream_selectors = reach
+        .from_ref
         .iter()
-        .filter_map(|s| (!from_target_sha.contains(s)).then_some(*s))
+        .filter_map(|s| (!reach.from_sha.contains(s)).then_some(*s))
         .collect::<Vec<_>>();
     let upstream_selectors = if upstream_selectors.is_empty() {
-        from_target_ref.iter().copied().collect()
+        reach.from_ref.iter().copied().collect()
     } else {
         upstream_selectors
     };
@@ -545,16 +626,19 @@ fn collect_stacks<'ws, 'meta, M: RefMetadata>(
 
         for node in nodes.keys() {
             if editor
-                .direct_parents(*node)?
+                .position_parents(*node)?
                 .iter()
-                .all(|(p, _)| !nodes.contains_key(p))
+                .all(|p| !nodes.contains_key(p))
             {
                 bottoms.insert(*node);
             }
         }
 
         for (node, attrs) in nodes.iter_mut() {
-            if from_target_ref.contains(node) {
+            // Reachability also marks REFERENCES: a ref chain reachable from the target lies
+            // on integrated history (its anchor commit is integrated), so this is anchor-based
+            // integration expressed through the graph walk.
+            if reach.from_ref.contains(node) {
                 attrs.historically_integrated = true;
             }
 
@@ -597,7 +681,7 @@ fn collect_stacks<'ws, 'meta, M: RefMetadata>(
             let mut traversed_commits = false;
 
             'traversal: while let Some(tip) = tips.pop() {
-                for (parent, _) in editor.direct_parents(tip)? {
+                for parent in editor.position_parents(tip)? {
                     let Some(attrs) = stack.nodes.get(&parent) else {
                         continue;
                     };
@@ -630,10 +714,7 @@ fn collect_stacks<'ws, 'meta, M: RefMetadata>(
                 *r_sel,
                 r_name.as_ref(),
                 &reference_nodes,
-                &from_target_ref,
-                target_sha,
-                target_ref_name,
-                target_ref_commit,
+                target,
             )?;
             if traversed_commits {
                 // The remote-tip check is only an empty-segment fallback. Once
@@ -660,30 +741,22 @@ fn collect_stacks<'ws, 'meta, M: RefMetadata>(
 /// target branch itself, rejects stale tracking refs that still point at the old
 /// target, and preserves an empty branch if it sits on top of another local
 /// branch that is not itself target-integrated.
-#[allow(clippy::too_many_arguments)]
-fn empty_local_reference_remote_tip_integrated<'ws, 'meta, M: RefMetadata>(
-    editor: &Editor<'ws, 'meta, M>,
+fn empty_local_reference_remote_tip_integrated<'meta, M: RefMetadata>(
+    editor: &Editor<'meta, M>,
     selector: Selector,
     ref_name: &gix::refs::FullNameRef,
     reference_nodes: &HashMap<Selector, gix::refs::FullName>,
-    from_target_ref: &HashSet<Selector>,
-    target_sha: gix::ObjectId,
-    target_ref_name: &gix::refs::FullNameRef,
-    target_ref_commit: gix::ObjectId,
+    target: TargetRef<'_>,
 ) -> Result<bool> {
     if ref_name.category() != Some(gix::refs::Category::LocalBranch) {
         return Ok(false);
     }
-    if editor.direct_parents(selector)?.iter().any(|(parent, _)| {
+    // An empty branch sitting on another local branch is that stack's forward-going tip and
+    // survives the cleanup — unless the parent branch literally rests at the target position.
+    if editor.position_parents(selector)?.iter().any(|parent| {
         reference_nodes.get(parent).is_some_and(|parent_ref| {
             parent_ref.category() == Some(gix::refs::Category::LocalBranch)
-                && !from_target_ref.contains(parent)
-                && !reference_points_to_target(
-                    editor.repo(),
-                    parent_ref.as_ref(),
-                    target_sha,
-                    target_ref_commit,
-                )
+                && !reference_points_to_target(editor.repo(), parent_ref.as_ref(), target)
         })
     }) {
         return Ok(false);
@@ -692,7 +765,7 @@ fn empty_local_reference_remote_tip_integrated<'ws, 'meta, M: RefMetadata>(
     let Ok(remote_ref_name) = resolve_tracking_branch_ref_name(ref_name, editor.repo()) else {
         return Ok(false);
     };
-    if remote_ref_name.as_bstr() == target_ref_name.as_bstr() {
+    if remote_ref_name.as_bstr() == target.ref_name.as_bstr() {
         return Ok(false);
     }
 
@@ -704,13 +777,13 @@ fn empty_local_reference_remote_tip_integrated<'ws, 'meta, M: RefMetadata>(
     else {
         return Ok(false);
     };
-    if remote_tip_id == target_sha && remote_tip_id != target_ref_commit {
+    if remote_tip_id == target.sha && remote_tip_id != target.ref_commit {
         return Ok(false);
     }
 
     Ok(editor
         .repo()
-        .merge_base(remote_tip_id, target_ref_commit)
+        .merge_base(remote_tip_id, target.ref_commit)
         .is_ok_and(|merge_base| merge_base.detach() == remote_tip_id))
 }
 
@@ -723,8 +796,7 @@ fn empty_local_reference_remote_tip_integrated<'ws, 'meta, M: RefMetadata>(
 fn reference_points_to_target(
     repo: &gix::Repository,
     ref_name: &gix::refs::FullNameRef,
-    target_sha: gix::ObjectId,
-    target_ref_commit: gix::ObjectId,
+    target: TargetRef<'_>,
 ) -> bool {
     repo.try_find_reference(ref_name)
         .ok()
@@ -732,9 +804,24 @@ fn reference_points_to_target(
         .and_then(|mut reference| reference.peel_to_id().ok())
         .map(|id| {
             let id = id.detach();
-            id == target_sha || id == target_ref_commit
+            id == target.sha || id == target.ref_commit
         })
         .unwrap_or(false)
+}
+
+/// Whether `ref_name` is the local counterpart of the target — `main` to `origin/main`.
+fn is_target_local_branch(
+    ref_name: &gix::refs::FullNameRef,
+    target_ref: &gix::refs::FullNameRef,
+) -> bool {
+    let Some((gix::refs::Category::LocalBranch, short)) = ref_name.category_and_short_name() else {
+        return false;
+    };
+    target_ref
+        .shorten()
+        .rsplit(|b| *b == b'/')
+        .next()
+        .is_some_and(|target_short| target_short == short)
 }
 
 /// Whether an integrated local branch ref should be deleted during integration.
@@ -761,7 +848,7 @@ fn should_delete_integrated_local_branch(ref_name: &gix::refs::FullNameRef) -> b
 /// Commits above the hinted head are intentionally left local, which lets a
 /// branch keep extra post-merge commits while dropping the already-merged prefix.
 fn apply_review_integration_hints<M: RefMetadata>(
-    editor: &Editor<'_, '_, M>,
+    editor: &Editor<'_, M>,
     stack: &mut Stack,
     review_hints: &[ReviewIntegrationHint],
 ) -> Result<()> {
@@ -815,7 +902,7 @@ fn apply_review_integration_hints<M: RefMetadata>(
 /// repeated ancestor walks while preserving independent matched branches in a
 /// multi-head stack.
 fn highest_review_heads<M: RefMetadata>(
-    editor: &Editor<'_, '_, M>,
+    editor: &Editor<'_, M>,
     stack: &Stack,
     matching_heads: &[Selector],
 ) -> Result<Vec<Selector>> {
@@ -857,8 +944,8 @@ fn highest_review_heads<M: RefMetadata>(
 /// expected parentages after mutations in the editor.
 ///
 /// Prefer using the selectors if possible.
-fn commit_ids<'ws, 'meta, M: RefMetadata>(
-    editor: &Editor<'ws, 'meta, M>,
+fn commit_ids<'meta, M: RefMetadata>(
+    editor: &Editor<'meta, M>,
     selectors: impl IntoIterator<Item = Selector>,
 ) -> Result<Vec<gix::ObjectId>> {
     selectors
@@ -876,7 +963,7 @@ fn commit_ids<'ws, 'meta, M: RefMetadata>(
 }
 
 fn selector_commit_id<M: RefMetadata>(
-    editor: &Editor<'_, '_, M>,
+    editor: &Editor<'_, M>,
     selector: Selector,
 ) -> Result<Option<gix::ObjectId>> {
     Ok(match editor.lookup_step(selector)? {
@@ -902,10 +989,10 @@ fn selector_commit_id<M: RefMetadata>(
 /// and point it at the latest target commit.
 ///
 /// The old checkout reference can be on the target ancestry path. Before repointing the step to
-/// the target tip, `disconnect_segment_from()` rewires its children around the old reference to
+/// the target tip, `disconnect_range_from()` rewires its children around the old reference to
 /// preserve the existing graph and avoid introducing a cycle.
 fn replace_direct_checkout_ref_with_fallback<M: RefMetadata>(
-    editor: &mut Editor<'_, '_, M>,
+    editor: &mut Editor<'_, M>,
     repo: &gix::Repository,
     head_ref_name: &gix::refs::FullNameRef,
     target_tip_selector: Selector,
@@ -918,23 +1005,23 @@ fn replace_direct_checkout_ref_with_fallback<M: RefMetadata>(
         Step::new_reference(fallback_ref_name.clone()),
     )?;
 
-    editor.disconnect_segment_from(
-        SegmentDelimiter {
+    editor.disconnect_range_from(
+        StepRange {
             child: head_ref_selector,
             parent: head_ref_selector,
         },
         SelectorSet::All,
         SelectorSet::All,
-        false,
+        Reconnect::Heal,
     )?;
     preserve_pick_parents(editor, target_tip_selector)?;
-    editor.add_edge(head_ref_selector, target_tip_selector, 0)?;
+    editor.insert_edge(head_ref_selector, target_tip_selector, 0)?;
 
     Ok((head_ref_selector, fallback_ref_name))
 }
 
 fn preserve_pick_parents<M: RefMetadata>(
-    editor: &mut Editor<'_, '_, M>,
+    editor: &mut Editor<'_, M>,
     selector: Selector,
 ) -> Result<()> {
     let Step::Pick(mut pick) = editor.lookup_step(selector)? else {

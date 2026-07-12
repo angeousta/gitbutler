@@ -4,19 +4,23 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, bail};
 use but_core::RefMetadata;
-use petgraph::Direction;
 
-use crate::graph_rebase::{Editor, Pick, Selector, Step, StepGraphIndex, ToCommitSelector, util};
+use crate::graph_rebase::{Editor, PickIndex, Selector, ToCommitSelector, util};
 
-impl<M: RefMetadata> Editor<'_, '_, M> {
+impl<M: RefMetadata> Editor<'_, M> {
     /// Order commit selectors by parentage, with parents first and children last.
     ///
     /// Duplicate selectors are deduplicated by commit-id with first occurrence winning.
     ///
-    /// Ordering is derived from a deterministic rank map built from the editor step graph.
-    /// The rank is computed by traversing from all child-most graph nodes in ordered-parent
+    /// Ordering is derived from a deterministic rank map built from the editor graph.
+    /// The rank is computed by traversing from child-most graph entries in ordered-parent
     /// post-order (parents are pushed in `collect_ordered_parents` order, without reversing),
     /// then sorting selected commits by `(rank, input_order)`.
+    ///
+    /// Traversal starts at the editor's own `HEAD` checkout, then covers the remaining
+    /// child-most entries: commits from the entrypoint's history rank before commits only an
+    /// auxiliary region (a linked worktree's branch) reaches, however the arena happens to be
+    /// laid out.
     ///
     /// The ranker considers only selected commit ids and exits traversal early once all selected
     /// commits have been ranked.
@@ -43,32 +47,26 @@ impl<M: RefMetadata> Editor<'_, '_, M> {
             return Ok(selected.into_iter().map(|s| s.selector).collect());
         }
 
-        // Build a deterministic rank from editor step-graph order.
+        // Build a deterministic rank from editor commit-graph order.
         let selected_ids = selected
             .iter()
             .map(|commit| commit.id)
             .collect::<HashSet<_>>();
-        let step_graph_rank = step_graph_parent_to_child_rank(self, &selected_ids)?;
+        let graph_rank = parent_to_child_rank(self, &selected_ids)?;
 
         // Preserve the Result contract: unreachable selected commits are a runtime error,
         // not an internal panic.
         for commit in &selected {
-            if !step_graph_rank.contains_key(&commit.id) {
+            if !graph_rank.contains_key(&commit.id) {
                 bail!(
-                    "Cannot order selected commits by parentage: selected commit {} could not be ranked from editor graph nodes",
+                    "Cannot order selected commits by parentage: selected commit {} could not be ranked from editor graph entries",
                     commit.id
                 );
             }
         }
 
         // The rank map is the sole source of truth for deterministic parent-before-child ordering.
-        selected.sort_by_key(|commit| {
-            let rank = step_graph_rank
-                .get(&commit.id)
-                .copied()
-                .unwrap_or(usize::MAX);
-            (rank, commit.input_order)
-        });
+        selected.sort_by_key(|commit| (graph_rank[&commit.id], commit.input_order));
 
         Ok(selected.into_iter().map(|s| s.selector).collect())
     }
@@ -81,23 +79,31 @@ struct SelectedCommit {
     input_order: usize,
 }
 
-fn step_graph_parent_to_child_rank<M: RefMetadata>(
-    editor: &Editor<'_, '_, M>,
+fn parent_to_child_rank<M: RefMetadata>(
+    editor: &Editor<'_, M>,
     selected_ids: &HashSet<gix::ObjectId>,
 ) -> Result<HashMap<gix::ObjectId, usize>> {
     let mut rank_by_id = HashMap::<gix::ObjectId, usize>::new();
     let mut next_rank = 0usize;
-    let mut seen = HashSet::<StepGraphIndex>::new();
+    let mut seen = HashSet::<PickIndex>::new();
 
-    let mut roots = editor
-        .graph
-        .externals(Direction::Incoming)
-        .collect::<Vec<StepGraphIndex>>();
-    roots.sort_unstable_by_key(|idx| idx.index());
+    let mut roots = editor.graph.tips().collect::<Vec<PickIndex>>();
+    roots.sort_unstable();
+    // The entrypoint's region ranks first: its history is what the user is looking at, and
+    // auxiliary regions (linked worktrees) come after it — arena layout must not decide.
+    if let Some(head_pick) = editor.checkouts.iter().find_map(|checkout| match checkout {
+        crate::graph_rebase::Checkout::Head { selector, .. } => {
+            crate::graph_rebase::positions::resolve_to_pick(&editor.graph, selector.id)
+        }
+        crate::graph_rebase::Checkout::Worktree { .. } => None,
+    }) {
+        roots.retain(|&root| root != head_pick);
+        roots.insert(0, head_pick);
+    }
 
-    // Traverse from all child-most entrypoints (graph nodes without children), assigning
+    // Traverse from all child-most entrypoints (graph entries without children), assigning
     // rank in post-order so parent commits always rank before descendants. Parents are
-    // pushed in collect_ordered_parents order (not reversed). The seen-set handles nodes
+    // pushed in collect_ordered_parents order (not reversed). The seen-set handles entries
     // reachable from multiple entrypoints, and traversal stops once all selected commits
     // have ranks.
     for root in roots {
@@ -106,13 +112,13 @@ fn step_graph_parent_to_child_rank<M: RefMetadata>(
         }
 
         let mut stack = vec![(root, false)];
-        while let Some((node, expanded)) = stack.pop() {
+        while let Some((entry, expanded)) = stack.pop() {
             if rank_by_id.len() == selected_ids.len() {
                 break;
             }
 
             if expanded {
-                if let Step::Pick(Pick { id, .. }) = editor.graph[node]
+                if let Some(id) = editor.graph.commit_id(entry)
                     && selected_ids.contains(&id)
                 {
                     rank_by_id.entry(id).or_insert_with(|| {
@@ -124,12 +130,12 @@ fn step_graph_parent_to_child_rank<M: RefMetadata>(
                 continue;
             }
 
-            if !seen.insert(node) {
+            if !seen.insert(entry) {
                 continue;
             }
 
-            let parents = util::collect_ordered_parents(&editor.graph, node);
-            stack.push((node, true));
+            let parents = util::collect_ordered_parents(&editor.graph, entry);
+            stack.push((entry, true));
             for parent_idx in parents.into_iter() {
                 stack.push((parent_idx, false));
             }

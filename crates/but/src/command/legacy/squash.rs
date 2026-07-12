@@ -1548,8 +1548,7 @@ pub fn resolve_commits_on_branch_by_ref(
     let commits_in_segment = segment
         .commits
         .iter()
-        .map(|commit| commit.id)
-        .map(|id| CommitId::try_from_commit_id(id, repo))
+        .map(|id| CommitId::try_from_commit_id(*id, repo))
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(commits_in_segment)
 }

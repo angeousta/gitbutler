@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, bail};
 use but_api::legacy::virtual_branches;
 use but_core::{DryRun, RepositoryExt, ref_metadata::StackId, sync::RepoShared};
 use but_ctx::Context;
-use but_rebase::graph_rebase::mutate::{InsertSide, RelativeTo};
+use but_rebase::graph_rebase::{mutate::InsertSide, selector::RelativeTo};
 use gitbutler_branch_actions::BranchListingFilter;
 use gix::{revision::walk::Sorting, traverse::commit::simple::CommitTimeOrder};
 

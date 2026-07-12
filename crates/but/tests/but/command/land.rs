@@ -150,8 +150,8 @@ fn land_fast_forwards_self_remote() -> anyhow::Result<()> {
     let status = status_json(&env)?;
     assert_eq!(
         status["stacks"].as_array().unwrap().len(),
-        0,
-        "the landed branch should be removed from the workspace"
+        1,
+        "the landed branch is replaced by a fresh stack, never leaving the workspace empty"
     );
     assert_eq!(
         status["upstreamState"]["behind"].as_u64(),

@@ -28,12 +28,12 @@ This applies both when **changing** state and when **asking questions** about st
 | Task | Prefer | Avoid |
 |---|---|---|
 | Rewrite, move, drop, insert commits or ref placements | graph editor (`but_rebase::graph_rebase::Editor`) where an editor model exists | old linear rebase engine (`but_rebase::Rebase`) |
-| Ask graph/dependency/state questions about stacks, branches, commits, or ordering | `but_graph::Graph` | workspace projection / refinfo as source of truth |
+| Ask graph/dependency/state questions about stacks, branches, commits, or ordering | `but_graph::CommitGraph` | workspace projection / refinfo as source of truth |
 | Render UI or caller state | workspace projection (`but_graph::Workspace`) and refinfo (`but_workspace::RefInfo`) | raw mutation structures directly |
 | API operation targets | commit IDs and refs at the boundary; selectors inside a live editor operation | stack IDs unless legacy boundary requires it |
 | Lower-level operations | explicit repo/db/meta/workspace handles | taking full `but_ctx::Context` |
 
-If code is shaping data for an existing UI/API contract, projection/refinfo is appropriate. If code decides what may be mutated, pushed, rebased, hidden, ordered, or considered dependent/reachable, derive that from `but_graph::Graph` or the graph editor first and convert afterward. Existing workspace-shaped legacy boundaries may still use projection; avoid expanding that shape into new core logic.
+If code is shaping data for an existing UI/API contract, projection/refinfo is appropriate. If code decides what may be mutated, pushed, rebased, hidden, ordered, or considered dependent/reachable, derive that from `but_graph::CommitGraph` or the graph editor first and convert afterward. Existing workspace-shaped legacy boundaries may still use projection; avoid expanding that shape into new core logic.
 
 ## Context boundaries
 
@@ -77,9 +77,9 @@ Do not conflate:
 
 Those answer different questions. This matters especially for normal Git / single-branch workflows.
 
-## `but_graph::Graph`
+## `but_graph::CommitGraph`
 
-`but_graph::Graph` is the current best graph-shaped model of repository/workspace state. Prefer starting from it when internal code needs to understand relationships between stacks, branches, commits, refs, or dependencies.
+`but_graph::CommitGraph` is the current best graph-shaped model of repository/workspace state: the traversal flattened into an arena of commits with ordered parent arrays, every encountered ref attached to its commit, and the stored ref layout (`but_graph::RefLayout`) authored onto it. Prefer starting from it when internal code needs to understand relationships between stacks, branches, commits, refs, or dependencies.
 
 Use it for state/query questions such as:
 
@@ -90,11 +90,13 @@ Use it for state/query questions such as:
 - which commits belong under a ref or stack-like UI grouping?
 - what branch/ref relationships exist before deciding what to display or mutate?
 
+Construction: production code asks for the projection directly — `but_graph::Workspace::from_head()`, `Workspace::from_tip()`, `Workspace::rederive_with()` to re-derive it with an in-memory overlay applied, or `but_workspace::workspace::overlayed_workspace()` to preview an editor rebase without materializing it. The commit graph rides along as `Workspace::commit_graph`.
+
 Caveats:
 
-- The graph is segment/bucket based because older UI concerns influenced it.
+- Stacks are a PARTITION derived from the commit graph, not a stored shape: the partition engine colours each commit for the stack tip that owns it. Metadata *declares* a partition; the engine *derives* one.
 - It can encode ordering information Git itself does not represent, especially around refs.
-- Merge parent order may not always be reliable; be careful with first-parent traversal or UI that assumes the first parent is the mainline.
+- Within `but_graph`, parent order is preserved and authoritative: parent arrays are ordered, and a segment's outgoing connections follow them. Whether the *first* parent is the user's "mainline" is still a workflow assumption — question it at the product level, not the graph level.
 
 ## Workspace projection and refinfo
 
@@ -115,7 +117,7 @@ Avoid using them as source of truth for:
 - new internal stack/branch/commit membership questions
 - reachability or dependency analysis
 
-If code needs graph topology or accurate relationships, go back to `but_graph::Graph` or the graph editor before converting into projection/refinfo.
+If code needs graph topology or accurate relationships, go back to `but_graph::CommitGraph` or the graph editor before converting into projection/refinfo.
 
 ## Rebase and mutations
 
@@ -142,7 +144,7 @@ For new push/dependency logic, ask graph questions:
 - which refs must be pushed first or together?
 - where does traversal stop relative to target commit/base?
 
-Push is not itself a mutation, so using the graph editor only for ordering can be conceptually awkward. Prefer `but_graph::Graph` for dependency and ordering questions.
+Push is not itself a mutation, so using the graph editor only for ordering can be conceptually awkward. Prefer `but_graph::CommitGraph` for dependency and ordering questions.
 
 Upstream integration can be a useful conceptual pattern: reason over related subgraphs under workspace heads, even if existing code still uses stack terminology.
 
@@ -163,7 +165,7 @@ When touching code that should work in normal Git mode:
 Ask this for both read/query code and mutation code:
 
 1. What are the real Git objects involved: commits, refs, or both?
-2. Am I asking a relationship/reachability/dependency question? If yes, why not start from `but_graph::Graph`?
+2. Am I asking a relationship/reachability/dependency question? If yes, why not start from `but_graph::CommitGraph`?
 3. Is this a Git graph/history/ref-placement mutation? If yes, why not use `but_rebase::graph_rebase::Editor` where an editor model exists?
 4. Am I using stack IDs because the domain requires it, or because legacy APIs expose them?
 5. Am I using workspace projection/refinfo only for display/compatibility, or accidentally as source of truth?
@@ -175,7 +177,7 @@ Ask this for both read/query code and mutation code:
 ## Encouraged patterns
 
 - Accept commit/ref targets at API boundaries and convert to editor-local selectors inside the operation; translate UI stack/lane selections at the boundary.
-- Use `but_graph::Graph` for dependency, reachability, membership, ordering, and topology questions.
+- Use `but_graph::CommitGraph` for dependency, reachability, membership, ordering, and topology questions.
 - Use `but_rebase::graph_rebase::Editor` for Git graph/history/ref-placement rewrites where an editor model exists.
 - Materialize once when appropriate.
 - Keep target ref/commit as lightweight frame metadata where possible.
@@ -194,8 +196,8 @@ Ask this for both read/query code and mutation code:
 
 ## Examples / starting points
 
-- Graph construction and workspace projection: `crates/but-graph/tests/graph/init/with_workspace.rs`, especially `workspace_with_stack_and_local_target()` and `workspace_projection_with_advanced_stack_tip()`, shows `Graph::from_head()`, `validated()`, `into_workspace()`, and snapshot-backed graph/projection expectations.
-- Target ref and target commit semantics: `crates/but-graph/tests/graph/workspace/resolved_target_commit_id.rs`, especially `prefers_target_commit_over_target_ref()` and `returns_none_with_only_extra_target()`, shows cases where target commit metadata, target refs, and extra traversal targets intentionally differ.
-- Graph editor mutation patterns: `crates/but-rebase/tests/rebase/graph_rebase/replace.rs` and `crates/but-rebase/tests/rebase/graph_rebase/insert.rs` show selecting commits, replacing/inserting steps, checking `overlayed_graph()`, and materializing once.
+- Graph construction and workspace projection: `crates/but-graph/tests/graph/walk/with_workspace.rs`, especially `workspace_with_stack_and_local_target()` and `advanced_workspace_ref()`, shows `Workspace::from_head()`, `validated()`, and snapshot-backed graph/projection expectations.
+- Target ref and target commit semantics: `crates/but-graph/tests/graph/workspace/resolved_target_commit_id.rs`, especially `prefers_target_commit_over_target_ref()` and `returns_none_when_no_target()`, shows cases where target commit metadata, target refs, and extra traversal targets intentionally differ.
+- Graph editor mutation patterns: `crates/but-rebase/tests/rebase/graph_rebase/replace.rs` and `crates/but-rebase/tests/rebase/graph_rebase/insert.rs` show selecting commits, replacing/inserting steps, previewing via `Workspace::rederive_with()` over the rebase's overlay, and materializing once.
 - Workspace mutation call sites layered over the graph editor: `crates/but-workspace/tests/workspace/commit/move_commit.rs` shows creating an editor, calling `but_workspace::commit::move_commit`, materializing, refreshing workspace state, and asserting ref movement.
 - Normal Git / single-branch presentation behavior: `crates/but-workspace/tests/workspace/ref_info/mod.rs`, especially `single_branch()` and `single_branch_multiple_segments()`, shows unmanaged/non-workspace `RefInfo` behavior and legacy stack compatibility expectations.

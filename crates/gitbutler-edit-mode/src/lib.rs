@@ -216,19 +216,21 @@ fn workspace_from_workspace_ref(ctx: &Context) -> Result<but_graph::Workspace> {
     let repo = ctx.repo.get()?;
     let meta = ctx.meta()?;
     let mut workspace_ref = open_workspace_ref(&repo)?;
-    let graph = but_graph::Graph::from_commit_traversal(
+    but_graph::Workspace::from_tip(
         workspace_ref.peel_to_id()?,
         Some(workspace_ref.inner.name.clone()),
         &meta,
         ctx.project_meta()?,
-        but_graph::init::Options::limited(),
-    )?;
-    graph.into_workspace()
+        but_graph::walk::Options::limited(),
+    )
 }
 
 fn ensure_stack_in_workspace(ctx: &Context, stack_id: StackId) -> Result<()> {
     #[allow(deprecated)]
-    workspace_from_workspace_ref(ctx)?.try_find_stack_by_id(stack_id)?;
+    workspace_from_workspace_ref(ctx)?
+        .stack_by_id(stack_id)
+        .map(|_| ())
+        .with_context(|| format!("Couldn't find stack with id {stack_id:?} in workspace"))?;
     Ok(())
 }
 
@@ -313,7 +315,7 @@ pub(crate) fn save_and_return_to_workspace(ctx: &Context, perm: &mut RepoExclusi
         .stored_target_commit_id()
         .context("failed to get target base oid")?;
     let old_head_oids = old_workspace_projection
-        .stacks
+        .display_stacks()?
         .iter()
         .map(|stack| stack.tip_skip_empty().unwrap_or(old_target_base_oid))
         .collect::<Vec<_>>();
@@ -345,15 +347,19 @@ pub(crate) fn save_and_return_to_workspace(ctx: &Context, perm: &mut RepoExclusi
         .find_reference(WORKSPACE_BRANCH_REF)?
         .peel_to_commit()?;
     let mut meta = ctx.meta()?;
-    let mut workspace = but_graph::Graph::from_commit_traversal(
+    let workspace = but_graph::Workspace::from_tip(
         workspace_commit.id(),
         Some(gix::refs::FullName::try_from(WORKSPACE_BRANCH_REF)?),
         &meta,
         ctx.project_meta()?,
-        but_graph::init::Options::limited(),
-    )?
-    .into_workspace()?;
-    let mut editor = Editor::create(&mut workspace, &mut meta, repo)?;
+        but_graph::walk::Options::limited(),
+    )?;
+    let mut editor = Editor::create(
+        workspace.commit_graph(),
+        workspace.project_meta(),
+        &mut meta,
+        repo,
+    )?;
     let (target_selector, _commit) =
         editor.find_selectable_commit(edit_mode_metadata.commit_oid)?;
 

@@ -13,8 +13,7 @@ use but_core::{
 use but_ctx::Context;
 use but_oplog::legacy::SnapshotDetails;
 use but_rebase::graph_rebase::{
-    Editor, Step, SuccessfulRebase,
-    mutate::{InsertSide, RelativeTo},
+    Editor, Step, SuccessfulRebase, mutate::InsertSide, selector::RelativeTo,
 };
 use but_workspace::commit::{
     MoveChangesOutcome, SquashCommitsOutcome, squash_commits::MessageCombinationStrategy,
@@ -114,11 +113,12 @@ where
 
         let db_tx = db.transaction()?;
 
-        let editor = Editor::create(&mut ws, meta, &repo)?;
+        let editor = Editor::for_workspace(&ws, meta, &repo)?;
         let rebase = editor.rebase()?;
 
         let mut inner = Inner {
             rebase: Some(rebase),
+            workspace: ws.clone(),
             db_tx,
             commit_mappings: CommitMappings::default(),
             pending_metadata_removals: Vec::new(),
@@ -143,6 +143,7 @@ where
 
         let Inner {
             mut rebase,
+            workspace: _,
             db_tx,
             commit_mappings: _,
             pending_metadata_removals,
@@ -156,6 +157,7 @@ where
         let should_rollback = callback_outcome.should_rollback();
         let outcome = callback_outcome.maybe_commit(
             &repo,
+            &mut ws,
             rebase,
             db_tx,
             pending_metadata_removals,
@@ -206,7 +208,9 @@ where
 {
     // an Option so we can "take" the rebase, convert it into an editor, perform another rebase,
     // and put the result back.
-    rebase: Option<SuccessfulRebase<'rebase, 'rebase, M>>,
+    rebase: Option<SuccessfulRebase<'rebase, M>>,
+    // The workspace the transaction started from, used as the base for overlay previews.
+    workspace: but_graph::Workspace,
     db_tx: but_db::Transaction<'rebase>,
     pending_metadata_removals: Vec<FullName>,
     pending_metadata_updates: Vec<PendingMetadataUpdate>,
@@ -338,8 +342,14 @@ where
         source_branch: &FullNameRef,
         target_branch: &FullNameRef,
     ) -> anyhow::Result<()> {
+        let workspace = self.inner.workspace.clone();
         let (ws_meta, new_tip, branch_stack_order) = self.rebase(|editor, _, _| {
-            let outcome = but_workspace::branch::move_branch(editor, source_branch, target_branch)?;
+            let outcome = but_workspace::branch::move_branch(
+                editor,
+                &workspace,
+                source_branch,
+                target_branch,
+            )?;
             Ok((
                 (outcome.ws_meta, outcome.new_tip, outcome.branch_stack_order),
                 outcome.rebase,
@@ -357,8 +367,10 @@ where
     }
 
     pub fn tear_off_branch(&mut self, source_branch: &FullNameRef) -> anyhow::Result<()> {
+        let workspace = self.inner.workspace.clone();
         let ws_meta = self.rebase(|editor, _, _| {
-            let outcome = but_workspace::branch::tear_off_branch(editor, source_branch, None)?;
+            let outcome =
+                but_workspace::branch::tear_off_branch(editor, &workspace, source_branch, None)?;
             Ok((outcome.ws_meta, outcome.rebase))
         })?;
 
@@ -375,13 +387,13 @@ where
             return Ok(());
         };
 
-        let workspace = self
-            .inner
-            .rebase
-            .as_ref()
-            .expect("rebase is always Some(_)")
-            .overlayed_graph()?
-            .into_workspace()?;
+        let workspace = but_workspace::workspace::overlayed_workspace(
+            &self.inner.workspace,
+            self.inner
+                .rebase
+                .as_ref()
+                .expect("rebase is always Some(_)"),
+        )?;
 
         let ref_name = workspace
             .ref_name()
@@ -414,13 +426,13 @@ where
             .try_find_reference(ref_name)?
             .map(|reference| reference.target().into());
 
-        let graph = self
-            .inner
-            .rebase
-            .as_ref()
-            .expect("rebase is always Some(_)")
-            .overlayed_graph()?;
-        let workspace = graph.into_workspace()?;
+        let workspace = but_workspace::workspace::overlayed_workspace(
+            &self.inner.workspace,
+            self.inner
+                .rebase
+                .as_ref()
+                .expect("rebase is always Some(_)"),
+        )?;
         let (anchor, anchor_segment_oldest_commit_id) = match anchor {
             Some(but_workspace::branch::create_reference::Anchor::AtSegment {
                 ref_name,
@@ -431,7 +443,7 @@ where
                 if matches!(
                     position,
                     but_workspace::branch::create_reference::Position::Below
-                ) && segment.commits.is_empty()
+                ) && segment.tip().is_none()
                 {
                     (
                         Some(
@@ -443,21 +455,21 @@ where
                         None,
                     )
                 } else {
-                    let oldest_commit_id = segment
-                        .commits
-                        .last()
-                        .map(|commit| commit.id)
-                        .or_else(|| {
-                            workspace
-                                .tip_commit_by_segment_id(segment.id)
-                                .map(|commit| commit.id)
-                        })
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "Cannot position reference below unborn segment '{}'",
-                                ref_name.shorten()
-                            )
-                        })?;
+                    let oldest_commit_id = match segment.commits.last().copied() {
+                        Some(id) => id,
+                        // `segment` came from the derivation above, so its resting commit
+                        // must come from there too. Falling back to the display answered the same
+                        // question from a pruned view, which would let display policy decide where
+                        // a reference is anchored.
+                        None => workspace
+                            .try_branch_resting_commit_id(ref_name.as_ref())
+                            .with_context(|| {
+                                format!(
+                                    "Cannot position reference below unborn segment '{}'",
+                                    ref_name.shorten()
+                                )
+                            })?,
+                    };
                     (
                         Some(but_workspace::branch::create_reference::Anchor::AtSegment {
                             ref_name,
@@ -470,7 +482,7 @@ where
             anchor => (anchor, None),
         };
         let mut meta = RecordingMetadata {
-            workspace_name: workspace.ref_name().map(ToOwned::to_owned),
+            workspace_name: workspace.ref_name_owned(),
             workspace: workspace.metadata.clone(),
             updates: Vec::new(),
         };
@@ -570,7 +582,7 @@ where
                 | None => {
                     let target = editor.select_commit(target_id)?;
                     let reference = editor.add_step(reference)?;
-                    editor.add_edge(reference, target, 0)?;
+                    editor.insert_edge(reference, target, 0)?;
                 }
             }
             Ok(((), editor.rebase()?))
@@ -747,10 +759,10 @@ where
     fn rebase<F, T>(&mut self, f: F) -> anyhow::Result<T>
     where
         F: FnOnce(
-            Editor<'rebase, 'rebase, M>,
+            Editor<'rebase, M>,
             &CommitMappings,
             &mut but_db::Transaction<'rebase>,
-        ) -> anyhow::Result<(T, SuccessfulRebase<'rebase, 'rebase, M>)>,
+        ) -> anyhow::Result<(T, SuccessfulRebase<'rebase, M>)>,
     {
         let editor = self
             .inner
@@ -988,7 +1000,8 @@ pub trait TransactionOutcome: sealed::Sealed {
     fn maybe_commit<M: RefMetadata>(
         self,
         repo: &gix::Repository,
-        rebase: SuccessfulRebase<'_, '_, M>,
+        workspace: &mut but_graph::Workspace,
+        rebase: SuccessfulRebase<'_, M>,
         db_tx: but_db::Transaction<'_>,
         pending_metadata_removals: Vec<FullName>,
         pending_metadata_updates: Vec<PendingMetadataUpdate>,
@@ -1008,7 +1021,8 @@ impl TransactionOutcome for () {
     fn maybe_commit<M: RefMetadata>(
         self,
         repo: &gix::Repository,
-        rebase: SuccessfulRebase<'_, '_, M>,
+        workspace: &mut but_graph::Workspace,
+        rebase: SuccessfulRebase<'_, M>,
         db_tx: but_db::Transaction<'_>,
         pending_metadata_removals: Vec<FullName>,
         pending_metadata_updates: Vec<PendingMetadataUpdate>,
@@ -1018,6 +1032,7 @@ impl TransactionOutcome for () {
         let ws = workspace_state_from_rebase(
             rebase,
             repo,
+            workspace,
             pending_metadata_removals,
             pending_metadata_updates,
             pending_created_independent_refs,
@@ -1045,7 +1060,8 @@ impl<T> TransactionOutcome for Rollback<T> {
     fn maybe_commit<M: RefMetadata>(
         self,
         _repo: &gix::Repository,
-        _rebase: SuccessfulRebase<'_, '_, M>,
+        _workspace: &mut but_graph::Workspace,
+        _rebase: SuccessfulRebase<'_, M>,
         _db_tx: but_db::Transaction<'_>,
         _pending_metadata_removals: Vec<FullName>,
         _pending_metadata_updates: Vec<PendingMetadataUpdate>,
@@ -1071,7 +1087,8 @@ impl<T> TransactionOutcome for Commit<T> {
     fn maybe_commit<M: RefMetadata>(
         self,
         repo: &gix::Repository,
-        rebase: SuccessfulRebase<'_, '_, M>,
+        workspace: &mut but_graph::Workspace,
+        rebase: SuccessfulRebase<'_, M>,
         db_tx: but_db::Transaction<'_>,
         pending_metadata_removals: Vec<FullName>,
         pending_metadata_updates: Vec<PendingMetadataUpdate>,
@@ -1081,6 +1098,7 @@ impl<T> TransactionOutcome for Commit<T> {
         let workspace = workspace_state_from_rebase(
             rebase,
             repo,
+            workspace,
             pending_metadata_removals,
             pending_metadata_updates,
             pending_created_independent_refs,
@@ -1111,7 +1129,8 @@ impl<T, K> TransactionOutcome for DynamicOutcome<T, K> {
     fn maybe_commit<M: RefMetadata>(
         self,
         repo: &gix::Repository,
-        rebase: SuccessfulRebase<'_, '_, M>,
+        workspace: &mut but_graph::Workspace,
+        rebase: SuccessfulRebase<'_, M>,
         db_tx: but_db::Transaction<'_>,
         pending_metadata_removals: Vec<FullName>,
         pending_metadata_updates: Vec<PendingMetadataUpdate>,
@@ -1123,6 +1142,7 @@ impl<T, K> TransactionOutcome for DynamicOutcome<T, K> {
                 let workspace = workspace_state_from_rebase(
                     rebase,
                     repo,
+                    workspace,
                     pending_metadata_removals,
                     pending_metadata_updates,
                     pending_created_independent_refs,
@@ -1139,8 +1159,9 @@ impl<T, K> TransactionOutcome for DynamicOutcome<T, K> {
 }
 
 fn workspace_state_from_rebase<M: RefMetadata>(
-    rebase: SuccessfulRebase<'_, '_, M>,
+    rebase: SuccessfulRebase<'_, M>,
     repo: &gix::Repository,
+    workspace: &mut but_graph::Workspace,
     pending_metadata_removals: Vec<FullName>,
     pending_metadata_updates: Vec<PendingMetadataUpdate>,
     pending_created_independent_refs: Vec<PendingCreatedIndependentRef>,
@@ -1148,14 +1169,14 @@ fn workspace_state_from_rebase<M: RefMetadata>(
 ) -> anyhow::Result<WorkspaceState> {
     if dry_run.into() {
         return WorkspaceState::from_successful_rebase_without_pr_associations(
-            rebase, repo, dry_run,
+            workspace, rebase, repo, dry_run,
         );
     }
 
     let materialized = rebase.materialize()?;
+    workspace.refresh_from_commit_graph(materialized.arena().clone(), repo, materialized.meta)?;
     for branch in pending_created_independent_refs {
-        if materialized
-            .workspace
+        if workspace
             .find_segment_and_stack_by_refname(branch.name.as_ref())
             .is_some()
         {
@@ -1163,7 +1184,7 @@ fn workspace_state_from_rebase<M: RefMetadata>(
         }
         let outcome = but_workspace::branch::apply(
             branch.name.as_ref(),
-            materialized.workspace.clone(),
+            workspace,
             repo,
             materialized.meta,
             but_workspace::branch::apply::Options {
@@ -1171,7 +1192,7 @@ fn workspace_state_from_rebase<M: RefMetadata>(
                 ..Default::default()
             },
         )?;
-        *materialized.workspace = outcome.workspace;
+        *workspace = outcome.workspace;
     }
     for update in pending_metadata_updates {
         match update {
@@ -1192,7 +1213,7 @@ fn workspace_state_from_rebase<M: RefMetadata>(
     }
 
     WorkspaceState::from_workspace_without_pr_associations(
-        materialized.workspace,
+        workspace,
         materialized.meta,
         repo,
         materialized.history.commit_mappings(),

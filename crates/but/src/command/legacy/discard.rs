@@ -373,7 +373,7 @@ pub fn run(
                             )
                         })?;
                     for commit in &segment.commits {
-                        let commit = CommitId::try_from_commit_id(commit.id, &repo)?;
+                        let commit = CommitId::try_from_commit_id(*commit, &repo)?;
                         commits.push(commit);
                     }
                 }

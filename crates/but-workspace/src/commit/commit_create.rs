@@ -12,11 +12,11 @@ use super::{ChangeSource, cancel_consumed_changes};
 
 /// The result of creating and inserting a new commit in the graph rebase editor.
 #[derive(Debug)]
-pub struct CommitCreateOutcome<'ws, 'meta, M: RefMetadata> {
+pub struct CommitCreateOutcome<'meta, M: RefMetadata> {
     /// A successful rebase result for continuing operations. This will be
     /// always provided regardless of whether a commit was actually
     /// created.
-    pub rebase: SuccessfulRebase<'ws, 'meta, M>,
+    pub rebase: SuccessfulRebase<'meta, M>,
     /// Selector pointing to the newly created commit, if one was created.
     ///
     /// A commit may not be created if all the diff_specs are rejected. See
@@ -47,15 +47,15 @@ pub struct CommitCreateOutcome<'ws, 'meta, M: RefMetadata> {
 /// this particular function call. The provided `context_lines` MUST align
 /// with the `context_lines` value used to generate the `DiffSpec`s passed
 /// in the `changes` parameter.
-pub fn commit_create<'ws, 'meta, M: RefMetadata>(
-    mut editor: Editor<'ws, 'meta, M>,
+pub fn commit_create<'meta, M: RefMetadata>(
+    mut editor: Editor<'meta, M>,
     changes: Vec<DiffSpec>,
     relative_to: impl ToSelector,
     side: InsertSide,
     message: &str,
     context_lines: u32,
     source: ChangeSource<'_>,
-) -> Result<CommitCreateOutcome<'ws, 'meta, M>> {
+) -> Result<CommitCreateOutcome<'meta, M>> {
     let relative_to_selector = relative_to.to_selector(&editor)?;
     let parent_commit_id =
         parent_commit_id_for_new_commit(&editor, editor.lookup_step(relative_to_selector)?, side)?;
@@ -97,15 +97,28 @@ pub fn commit_create<'ws, 'meta, M: RefMetadata>(
         side,
     )?;
 
+    // RECORD THE INTENT HERE. Committing onto a branch puts it in the workspace, so the
+    // declaration has to say so — every other write path (apply, move_branch, create_reference)
+    // already declares what it brings in. This one relied on the vb-toml write-back noticing
+    // afterwards, which meant a DERIVED view was authoring the declaration.
+    let landed_on = match editor.lookup_step(relative_to_selector)? {
+        Step::Reference { refname, .. } => Some(refname),
+        _ => None,
+    };
+    let mut rebase = editor.rebase()?;
+    if let Some(refname) = landed_on {
+        declare_branch_if_absent(&mut rebase, refname)?;
+    }
+
     Ok(CommitCreateOutcome {
-        rebase: editor.rebase()?,
+        rebase,
         commit_selector: Some(commit_selector),
         rejected_specs: create_out.rejected_specs,
     })
 }
 
-fn parent_commit_id_for_new_commit<'ws, 'meta, M: RefMetadata>(
-    editor: &Editor<'ws, 'meta, M>,
+fn parent_commit_id_for_new_commit<'meta, M: RefMetadata>(
+    editor: &Editor<'meta, M>,
     target_step: Step,
     side: InsertSide,
 ) -> Result<Option<gix::ObjectId>> {
@@ -118,4 +131,28 @@ fn parent_commit_id_for_new_commit<'ws, 'meta, M: RefMetadata>(
         (Step::Reference { refname, .. }, _) => Some(editor.find_reference_target(refname)?.1.id),
         (Step::None, _) => None,
     })
+}
+
+/// Ensure `ref_name` is declared in the workspace metadata, adding it as its own stack when it is
+/// not there yet. A no-op when the branch is already declared, wherever it sits.
+fn declare_branch_if_absent<'meta, M: RefMetadata>(
+    rebase: &mut SuccessfulRebase<'meta, M>,
+    ref_name: gix::refs::FullName,
+) -> Result<()> {
+    let (_repo, meta) = rebase.repo_and_meta_mut();
+    let mut ws_md = meta.workspace(but_core::WORKSPACE_REF_NAME.try_into()?)?;
+    if ws_md.contains_ref(
+        ref_name.as_ref(),
+        but_core::ref_metadata::StackKind::AppliedAndUnapplied,
+    ) {
+        return Ok(());
+    }
+    ws_md.add_or_insert_new_stack_if_not_present(
+        ref_name.as_ref(),
+        None,
+        but_core::ref_metadata::WorkspaceCommitRelation::Merged,
+        |_| but_core::ref_metadata::StackId::generate(),
+    );
+    meta.set_workspace(&ws_md)?;
+    Ok(())
 }
