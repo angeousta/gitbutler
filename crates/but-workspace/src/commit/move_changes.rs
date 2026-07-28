@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use but_core::{DiffSpec, RefMetadata, RepositoryExt};
 use but_rebase::{
     commit::DateMode,
-    graph_rebase::{Editor, Selector, Step, SuccessfulRebase, ToCommitSelector},
+    graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase, ToCommitSelector},
 };
 
 use crate::tree_manipulation::{ChangesSource, create_tree_without_diff};
@@ -14,10 +14,10 @@ use crate::tree_manipulation::{ChangesSource, create_tree_without_diff};
 pub struct MoveChangesOutcome<'meta, M: RefMetadata> {
     /// The successful rebase result
     pub rebase: SuccessfulRebase<'meta, M>,
-    /// Selector pointing to the source commit (with changes removed)
-    pub source_selector: Selector,
-    /// Selector pointing to the destination commit (with changes added)
-    pub destination_selector: Selector,
+    /// CommitSelector pointing to the source commit (with changes removed)
+    pub source_selector: CommitSelector,
+    /// CommitSelector pointing to the destination commit (with changes added)
+    pub destination_selector: CommitSelector,
 }
 
 /// Move changes from one commit to another.
@@ -88,7 +88,7 @@ pub fn move_changes_between_commits<'meta, M: RefMetadata>(
         editor.new_commit(new_source_commit, DateMode::CommitterUpdateAuthorKeep)?
     };
 
-    editor.replace(source_selector, Step::new_pick(new_source_commit_id))?;
+    editor.replace_pick(source_selector, Pick::new_pick(new_source_commit_id))?;
 
     // Rebase and get potentially rebased destination commit
     let mut editor = editor.rebase()?.into_editor();
@@ -125,9 +125,9 @@ pub fn move_changes_between_commits<'meta, M: RefMetadata>(
         editor.new_commit(commit, DateMode::CommitterUpdateAuthorKeep)?
     };
 
-    editor.replace(
+    editor.replace_pick(
         destination_selector,
-        Step::new_pick(new_destination_commit_id),
+        Pick::new_pick(new_destination_commit_id),
     )?;
 
     let outcome = editor.rebase()?;

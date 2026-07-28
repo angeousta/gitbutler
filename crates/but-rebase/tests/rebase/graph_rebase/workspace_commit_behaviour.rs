@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use but_graph::Workspace;
-use but_rebase::graph_rebase::{Editor, LookupStep, Pick, Step};
+use but_rebase::graph_rebase::{Editor, Pick};
 use but_testsupport::{cat_commit, graph_dag, visualize_commit_graph_all};
 use snapbox::prelude::*;
 
@@ -39,11 +39,11 @@ fn workspace_remains_unchanged_with_no_operations() -> Result<()> {
 
     let id = repo.rev_parse_single("gitbutler/workspace")?;
     let selector = editor.select_commit(id.detach())?;
-    let step = editor.lookup_step(selector)?;
+    let pick = editor.pick_of(selector)?;
 
     assert_eq!(
-        step,
-        Step::Pick(Pick::new_workspace_pick(id.detach())),
+        pick,
+        Pick::new_workspace_pick(id.detach()),
         "Workspace step should match workspace pick defaults"
     );
 
@@ -63,10 +63,10 @@ layout:
 "#]]
     );
 
-    let step = outcome.lookup_step(selector)?;
+    let pick = outcome.pick_of(selector)?;
     assert_eq!(
-        step,
-        Step::Pick(Pick::new_workspace_pick(id.detach())),
+        pick,
+        Pick::new_workspace_pick(id.detach()),
         "Workspace step should match workspace pick defaults after first rebase"
     );
 
@@ -74,10 +74,10 @@ layout:
     ws.refresh_from_commit_graph(mat_outcome.arena().clone(), &repo, mat_outcome.meta)?;
     assert_eq!(overlayed, graph_dag(&ws));
 
-    let step = mat_outcome.lookup_step(selector)?;
+    let pick = mat_outcome.pick_of(selector)?;
     assert_eq!(
-        step,
-        Step::Pick(Pick::new_workspace_pick(id.detach())),
+        pick,
+        Pick::new_workspace_pick(id.detach()),
         "Workspace step should match workspace pick defaults after materialization"
     );
 
@@ -115,7 +115,7 @@ fn workspace_commit_is_not_signed_after_cherry_pick() -> Result<()> {
     // Remove the "b" commit so "c" and the workspace commit get cherry-picked
     let b = repo.rev_parse_single("b")?;
     let b_sel = editor.select_commit(b.detach())?;
-    editor.replace(b_sel, Step::None)?;
+    editor.drop_commit(b_sel)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -221,11 +221,11 @@ fn ad_hoc_workspace_keeps_regular_defaults() -> Result<()> {
 
     let id = repo.rev_parse_single("HEAD")?;
     let selector = editor.select_commit(id.detach())?;
-    let step = editor.lookup_step(selector)?;
+    let pick = editor.pick_of(selector)?;
 
     assert_eq!(
-        step,
-        Step::Pick(Pick::new_pick(id.detach())),
+        pick,
+        Pick::new_pick(id.detach()),
         "Step should match regular pick defaults"
     );
 
@@ -242,10 +242,10 @@ fn ad_hoc_workspace_keeps_regular_defaults() -> Result<()> {
 "#]]
     );
 
-    let step = outcome.lookup_step(selector)?;
+    let pick = outcome.pick_of(selector)?;
     assert_eq!(
-        step,
-        Step::Pick(Pick::new_pick(id.detach())),
+        pick,
+        Pick::new_pick(id.detach()),
         "Step should match regular pick defaults after rebase"
     );
 
@@ -253,10 +253,10 @@ fn ad_hoc_workspace_keeps_regular_defaults() -> Result<()> {
     ws.refresh_from_commit_graph(mat_outcome.arena().clone(), &repo, mat_outcome.meta)?;
     assert_eq!(overlayed, graph_dag(&ws));
 
-    let step = mat_outcome.lookup_step(selector)?;
+    let pick = mat_outcome.pick_of(selector)?;
     assert_eq!(
-        step,
-        Step::Pick(Pick::new_pick(id.detach())),
+        pick,
+        Pick::new_pick(id.detach()),
         "Step should match regular pick defaults after materialization"
     );
 
@@ -295,7 +295,7 @@ fn workspace_commit_should_not_be_allowed_to_conflict() -> Result<()> {
     // depends on a file created in c
     let c = repo.rev_parse_single("c")?;
     let c_sel = editor.select_commit(c.detach())?;
-    editor.replace(c_sel, Step::None)?;
+    editor.drop_commit(c_sel)?;
 
     // We should see an error given saying the workspace commit ended up being
     // conflicted

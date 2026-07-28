@@ -1,6 +1,6 @@
 use anyhow::Result;
 use but_core::DiffSpec;
-use but_rebase::graph_rebase::{Editor, LookupStep as _};
+use but_rebase::graph_rebase::Editor;
 use but_testsupport::git_status;
 use but_workspace::commit::{ChangeSource, commit_amend};
 
@@ -217,7 +217,7 @@ mod from_worktree {
     use but_core::DiffSpec;
     use but_graph::Workspace;
     use but_meta::VirtualBranchesTomlMetadata;
-    use but_rebase::graph_rebase::{Editor, LookupStep as _, mutate::InsertSide};
+    use but_rebase::graph_rebase::{Editor, mutate::InsertSide};
     use but_testsupport::{git_status_at_dir, visualize_commit_graph_all};
     use but_workspace::{
         commit::{ChangeSource, commit_amend, commit_create},

@@ -3,7 +3,10 @@
 use anyhow::{Result, anyhow};
 use but_core::RefMetadata;
 
-use crate::graph_rebase::{Editor, Selector, ToCommitSelector, ToReferenceSelector, ToSelector};
+use crate::graph_rebase::{
+    CommitSelector, Editor, RefSelector, Selector, ToCommitSelector, ToReferenceSelector,
+    ToSelector,
+};
 
 /// Defines the start and end of a range by pointing to its parent-most and child-most entries.
 #[derive(Debug, Clone)]
@@ -60,8 +63,10 @@ impl ToSelector for AnySelector {
     fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
         match self {
             Self::Selector(selector) => selector.to_selector(editor),
-            Self::Commit(id) => editor.select_commit(*id),
-            Self::Reference(reference) => editor.select_reference(reference.as_ref()),
+            Self::Commit(id) => editor.select_commit(*id).map(Into::into),
+            Self::Reference(reference) => {
+                editor.select_reference(reference.as_ref()).map(Into::into)
+            }
         }
     }
 }
@@ -69,6 +74,18 @@ impl ToSelector for AnySelector {
 impl From<Selector> for AnySelector {
     fn from(value: Selector) -> Self {
         Self::Selector(value)
+    }
+}
+
+impl From<CommitSelector> for AnySelector {
+    fn from(value: CommitSelector) -> Self {
+        Self::Selector(value.into())
+    }
+}
+
+impl From<RefSelector> for AnySelector {
+    fn from(value: RefSelector) -> Self {
+        Self::Selector(value.into())
     }
 }
 
@@ -119,8 +136,8 @@ pub enum RelativeToRef<'a> {
 impl ToSelector for RelativeToRef<'_> {
     fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
         match self {
-            Self::Commit(id) => editor.select_commit(*id),
-            Self::Reference(reference) => editor.select_reference(reference),
+            Self::Commit(id) => editor.select_commit(*id).map(Into::into),
+            Self::Reference(reference) => editor.select_reference(reference).map(Into::into),
         }
     }
 }
@@ -137,57 +154,59 @@ pub enum RelativeTo {
 impl ToSelector for RelativeTo {
     fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
         match self {
-            Self::Commit(commit) => editor.select_commit(*commit),
-            Self::Reference(reference) => editor.select_reference(reference.as_ref()),
+            Self::Commit(commit) => editor.select_commit(*commit).map(Into::into),
+            Self::Reference(reference) => {
+                editor.select_reference(reference.as_ref()).map(Into::into)
+            }
         }
     }
 }
 
 impl ToCommitSelector for gix::ObjectId {
-    fn to_commit_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
+    fn to_commit_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<CommitSelector> {
         editor.select_commit(*self)
     }
 }
 
 impl ToCommitSelector for gix::Id<'_> {
-    fn to_commit_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
+    fn to_commit_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<CommitSelector> {
         editor.select_commit(self.detach())
     }
 }
 
 impl ToSelector for gix::ObjectId {
     fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        editor.select_commit(*self)
+        editor.select_commit(*self).map(Into::into)
     }
 }
 
 impl ToSelector for gix::Id<'_> {
     fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        editor.select_commit(self.detach())
+        editor.select_commit(self.detach()).map(Into::into)
     }
 }
 
 impl ToReferenceSelector for &gix::refs::FullNameRef {
-    fn to_reference_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
+    fn to_reference_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<RefSelector> {
         editor.select_reference(self)
     }
 }
 
 impl ToReferenceSelector for gix::refs::FullName {
-    fn to_reference_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
+    fn to_reference_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<RefSelector> {
         editor.select_reference(self.as_ref())
     }
 }
 
 impl ToSelector for &gix::refs::FullNameRef {
     fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        editor.select_reference(self)
+        editor.select_reference(self).map(Into::into)
     }
 }
 
 impl ToSelector for gix::refs::FullName {
     fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        editor.select_reference(self.as_ref())
+        editor.select_reference(self.as_ref()).map(Into::into)
     }
 }
 

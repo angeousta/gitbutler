@@ -6,7 +6,7 @@ use but_core::{RepositoryExt, ref_metadata::StackId};
 use but_ctx::{Context, ThreadSafeContext};
 use but_rebase::{
     RebaseOutput,
-    graph_rebase::{Editor, LookupStep as _, mutate::InsertSide, selector::RelativeToRef},
+    graph_rebase::{Editor, mutate::InsertSide, selector::RelativeToRef},
 };
 use but_workspace::{
     commit_engine,

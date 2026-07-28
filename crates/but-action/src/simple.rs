@@ -3,9 +3,7 @@ use std::collections::HashMap;
 use anyhow::{Context as _, anyhow};
 use but_core::{DiffSpec, RefMetadata, ref_metadata::StackId, sync::RepoExclusive};
 use but_db::DbHandle;
-use but_rebase::graph_rebase::{
-    Editor, LookupStep as _, mutate::InsertSide, selector::RelativeToRef,
-};
+use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::RelativeToRef};
 
 use crate::Outcome;
 

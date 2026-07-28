@@ -1,8 +1,6 @@
 use anyhow::Result;
 use but_graph::Workspace;
-use but_rebase::graph_rebase::{
-    Editor, LookupStep, Step, mutate::Reconnect, selector, testing::Testing as _,
-};
+use but_rebase::graph_rebase::{Editor, Pick, mutate::Reconnect, selector, testing::Testing as _};
 use but_testsupport::visualize_commit_graph_all;
 use snapbox::prelude::*;
 
@@ -10,7 +8,7 @@ use crate::utils::{fixture, fixture_writable, standard_options};
 
 fn short_ids(
     editor: &Editor<'_, impl but_core::RefMetadata>,
-    selectors: &[but_rebase::graph_rebase::Selector],
+    selectors: &[but_rebase::graph_rebase::CommitSelector],
 ) -> Result<Vec<String>> {
     selectors
         .iter()
@@ -428,7 +426,7 @@ fn orders_commit_present_in_editor_graph_even_if_workspace_projection_stale() ->
     let rewritten_a = repo.write_object(a_commit)?.detach();
 
     let a_selector = editor.select_commit(a)?;
-    editor.replace(a_selector, Step::new_pick(rewritten_a))?;
+    editor.replace_pick(a_selector, Pick::new_pick(rewritten_a))?;
 
     let ordered = editor.order_commit_selectors_by_parentage([rewritten_a])?;
     let ordered_ids = short_ids(&editor, &ordered)?;

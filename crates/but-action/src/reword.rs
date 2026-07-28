@@ -1,7 +1,7 @@
 use anyhow::bail;
 use bstr::ByteSlice as _;
 use but_core::RefMetadata;
-use but_rebase::graph_rebase::{Editor, LookupStep as _};
+use but_rebase::graph_rebase::Editor;
 
 #[derive(Debug, Clone)]
 pub struct RewordInput {

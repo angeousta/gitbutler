@@ -1,6 +1,6 @@
 use anyhow::Result;
 use but_core::{DiffSpec, HunkHeader};
-use but_rebase::graph_rebase::{Editor, LookupStep};
+use but_rebase::graph_rebase::Editor;
 use but_testsupport::{hunk_header, visualize_commit_graph_all, visualize_tree};
 use but_workspace::commit::{
     UncommitChangesSource, uncommit_changes, uncommit_changes_from_commits,

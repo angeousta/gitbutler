@@ -21,7 +21,7 @@ use but_graph::workspace::commit::is_managed_workspace_by_message;
 use gix::prelude::ObjectIdExt;
 
 use crate::graph_rebase::{
-    Checkout, Editor, EditorIndex, GraphEditor, LookupStep, Pick, Selector, Step,
+    Checkout, Editor, EditorIndex, GraphEditor, Pick, Selector, Step,
     traverse::{self, AheadBehind},
 };
 
@@ -194,28 +194,28 @@ impl<M: RefMetadata> Editor<'_, M> {
             .flat_map(|s| s.segments.iter())
             .filter_map(|segment| segment.ref_name())
             .filter_map(|name| self.select_reference(name).ok())
-            .map(|s| s.id)
+            .map(|s| s.inner.id)
             .collect();
         stacks
             .iter()
             .map(|stack| {
-                let mut entries = HashSet::new();
+                let mut entries: HashSet<Selector> = HashSet::new();
                 let mut heads = Vec::new();
                 for (seg_idx, segment) in stack.segments.iter().enumerate() {
                     if let Some(name) = segment.ref_name()
                         && let Ok(sel) = self.select_reference(name)
                     {
                         if seg_idx == 0 {
-                            heads.push(sel);
+                            heads.push(sel.into());
                         }
-                        entries.insert(sel);
+                        entries.insert(sel.into());
                     }
                     for &id in &segment.commits {
                         if let Some(sel) = self.try_select_commit(id) {
                             if heads.is_empty() && seg_idx == 0 && segment.tip() == Some(id) {
-                                heads.push(sel);
+                                heads.push(sel.into());
                             }
-                            entries.insert(sel);
+                            entries.insert(sel.into());
                         }
                     }
                 }
@@ -361,7 +361,7 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// The target commit's entry, if a target is configured and present.
     fn target_selector(&self) -> Option<Selector> {
         let target = self.project_meta.target_commit_id?;
-        self.try_select_commit(target)
+        self.try_select_commit(target).map(Into::into)
     }
 
     /// Compute the per-reference status for every local-branch reference in the
@@ -670,17 +670,20 @@ impl<M: RefMetadata> Editor<'_, M> {
             return (None, None);
         };
         let remote_ref = remote_ref.into_owned();
-        let selector = self.try_select_reference(remote_ref.as_ref()).or_else(|| {
-            let tip = self
-                .repo()
-                .try_find_reference(remote_ref.as_ref())
-                .ok()
-                .flatten()?
-                .peel_to_id()
-                .ok()?
-                .detach();
-            self.try_select_commit(tip)
-        });
+        let selector = self
+            .try_select_reference(remote_ref.as_ref())
+            .map(Selector::from)
+            .or_else(|| {
+                let tip = self
+                    .repo()
+                    .try_find_reference(remote_ref.as_ref())
+                    .ok()
+                    .flatten()?
+                    .peel_to_id()
+                    .ok()?
+                    .detach();
+                self.try_select_commit(tip).map(Selector::from)
+            });
         (Some(remote_ref), selector)
     }
 }

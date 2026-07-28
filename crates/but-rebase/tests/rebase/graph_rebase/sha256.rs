@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use but_graph::Workspace;
 use but_rebase::{
     commit::DateMode,
-    graph_rebase::{Editor, Step, mutate::InsertSide},
+    graph_rebase::{Editor, Pick, mutate::InsertSide},
 };
 use but_testsupport::{git_status, graph_dag, visualize_commit_graph_all};
 use snapbox::prelude::*;
@@ -53,7 +53,7 @@ Sha256
     merge_obj.parents = vec![].into();
     let new_commit = editor.new_commit(merge_obj, DateMode::CommitterKeepAuthorKeep)?;
 
-    editor.insert(selector, Step::new_pick(new_commit), InsertSide::Below)?;
+    editor.insert_pick(selector, Pick::new_pick(new_commit), InsertSide::Below)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -147,7 +147,7 @@ Sha256
     a_obj.message = "A: SHA-256 reworded".into();
     let a_new = editor.new_commit(a_obj, DateMode::CommitterKeepAuthorKeep)?;
 
-    editor.replace(a_selector, Step::new_pick(a_new))?;
+    editor.replace_pick(a_selector, Pick::new_pick(a_new))?;
 
     let outcome = editor.rebase()?;
     let overlayed =

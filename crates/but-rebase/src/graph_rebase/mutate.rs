@@ -14,7 +14,10 @@ use but_core::RefMetadata;
 use serde::{Deserialize, Serialize};
 
 use crate::graph_rebase::selector::{SelectorSet, SomeSelectors, StepRange};
-use crate::graph_rebase::{Editor, Selector, Step, ToReferenceSelector, ToSelector};
+use crate::graph_rebase::{
+    CommitSelector, Editor, Pick, RefSelector, Selector, Step, ToCommitSelector,
+    ToReferenceSelector, ToSelector,
+};
 
 /// Edge positions captured at one instant (a frame), looked up later against parent arrays
 /// that have since shifted. `current` maps a captured position to today's parent number;
@@ -163,7 +166,7 @@ struct ReconnectRefs<'a> {
 /// Operations for mutating the editor graph
 impl<M: RefMetadata> Editor<'_, M> {
     /// Get a selector to a particular commit in the graph
-    pub fn select_commit(&self, target: gix::ObjectId) -> Result<Selector> {
+    pub fn select_commit(&self, target: gix::ObjectId) -> Result<CommitSelector> {
         match self.try_select_commit(target) {
             Some(selector) => Ok(selector),
             None => Err(anyhow!("Failed to find commit {target} in rebase editor")),
@@ -171,7 +174,7 @@ impl<M: RefMetadata> Editor<'_, M> {
     }
 
     /// Get a selector to a particular reference in the graph
-    pub fn select_reference(&self, target: &gix::refs::FullNameRef) -> Result<Selector> {
+    pub fn select_reference(&self, target: &gix::refs::FullNameRef) -> Result<RefSelector> {
         match self.try_select_reference(target) {
             Some(selector) => Ok(selector),
             None => Err(anyhow!(
@@ -181,10 +184,12 @@ impl<M: RefMetadata> Editor<'_, M> {
     }
 
     /// Get a selector to a particular commit in the graph
-    pub fn try_select_commit(&self, target: gix::ObjectId) -> Option<Selector> {
+    pub fn try_select_commit(&self, target: gix::ObjectId) -> Option<CommitSelector> {
         for node_idx in self.graph.node_ids() {
             if self.graph.commit_id(node_idx) == Some(target) {
-                return Some(self.new_selector(node_idx));
+                return Some(CommitSelector {
+                    inner: self.new_selector(node_idx),
+                });
             }
         }
 
@@ -192,10 +197,12 @@ impl<M: RefMetadata> Editor<'_, M> {
     }
 
     /// Get a selector to a particular reference in the graph
-    pub fn try_select_reference(&self, target: &gix::refs::FullNameRef) -> Option<Selector> {
+    pub fn try_select_reference(&self, target: &gix::refs::FullNameRef) -> Option<RefSelector> {
         for (ref_idx, refname, _) in self.graph.references() {
             if target == refname.as_ref() {
-                return Some(self.new_selector(ref_idx));
+                return Some(RefSelector {
+                    inner: self.new_selector(ref_idx),
+                });
             }
         }
 
@@ -214,11 +221,44 @@ impl<M: RefMetadata> Editor<'_, M> {
         out
     }
 
+    /// Replace the pick at `target` with `pick`, recording a commit mapping from the old
+    /// to the new id (unless either side is untracked).
+    pub fn replace_pick(&mut self, target: impl ToCommitSelector, pick: Pick) -> Result<()> {
+        let target = target.to_commit_selector(self)?;
+        self.replace(target.inner, Step::Pick(pick)).map(|_| ())
+    }
+
+    /// Drop the pick at `target` in place: the entry tombstones, and the rebase replays
+    /// history without it — children resolve through the tombstone to its parents. Unlike
+    /// [`Self::remove_commit`], the surrounding edges are not rewired eagerly.
+    pub fn drop_commit(&mut self, target: impl ToCommitSelector) -> Result<()> {
+        let target = target.to_commit_selector(self)?;
+        self.replace(target.inner, Step::None).map(|_| ())
+    }
+
+    /// Delete the reference at `target`: dependents heal past it, while its name and
+    /// stored position are retained so stale selectors keep resolving.
+    pub fn remove_reference(&mut self, target: impl ToReferenceSelector) -> Result<()> {
+        let target = target.to_reference_selector(self)?;
+        self.replace(target.inner, Step::None).map(|_| ())
+    }
+
+    /// Rename the reference at `target` to `refname`, keeping its mutability.
+    pub fn rename_reference(
+        &mut self,
+        target: impl ToReferenceSelector,
+        refname: gix::refs::FullName,
+    ) -> Result<()> {
+        let target = target.to_reference_selector(self)?;
+        self.replace(target.inner, Step::new_reference(refname))
+            .map(|_| ())
+    }
+
     /// Replace the step at `target`, returning the old one. Replacing a pick with another
     /// pick records a commit mapping from the old to the new id. Replacement stays within
     /// its namespace: a pick can become a pick or a tombstone, a reference can be renamed
     /// or deleted — never one into the other.
-    pub fn replace(&mut self, target: impl ToSelector, step: Step) -> Result<Step> {
+    pub(crate) fn replace(&mut self, target: impl ToSelector, step: Step) -> Result<Step> {
         let out = self.replace_impl(target, step);
         self.verified(out)
     }
@@ -1107,7 +1147,7 @@ impl<M: RefMetadata> Editor<'_, M> {
         side: InsertSide,
     ) -> Result<()> {
         let subject = subject.to_reference_selector(self)?;
-        if !self.graph.is_positioned(subject.id) {
+        if !self.graph.is_positioned(subject.inner.id) {
             bail!("Can only move a reference that holds a position");
         }
         let range = StepRange {
@@ -1118,15 +1158,53 @@ impl<M: RefMetadata> Editor<'_, M> {
         self.insert_range(target, range, side)
     }
 
-    /// Add a step to the graph, unconnected. Almost always you want [`Self::insert`] instead.
-    pub fn add_step(&mut self, step: Step) -> Result<Selector> {
+    /// Add a mutable reference named `refname` to the graph, unpositioned. Almost always
+    /// you want [`Self::insert_reference`] instead.
+    pub fn add_reference(&mut self, refname: gix::refs::FullName) -> Result<RefSelector> {
+        self.add_step(Step::new_reference(refname))
+            .map(|inner| RefSelector { inner })
+    }
+
+    /// Add a pick to the graph, unconnected. Almost always you want
+    /// [`Self::insert_pick`] instead.
+    pub fn add_pick(&mut self, pick: Pick) -> Result<CommitSelector> {
+        self.add_step(Step::Pick(pick))
+            .map(|inner| CommitSelector { inner })
+    }
+
+    /// Add a step to the graph, unconnected.
+    pub(crate) fn add_step(&mut self, step: Step) -> Result<Selector> {
         let new_idx = add_step_to_graph(&mut self.graph, step);
         Ok(self.new_selector(new_idx))
     }
 
+    /// Insert a new pick relative to `target` — a commit or a reference anchor alike —
+    /// returning its selector (see [`InsertSide`] for how edges rewire).
+    pub fn insert_pick(
+        &mut self,
+        target: impl ToSelector,
+        pick: Pick,
+        side: InsertSide,
+    ) -> Result<CommitSelector> {
+        self.insert(target, Step::Pick(pick), side)
+            .map(|inner| CommitSelector { inner })
+    }
+
+    /// Insert a new mutable reference named `refname` relative to `target`, returning
+    /// its selector (see [`InsertSide`] for how it takes a position).
+    pub fn insert_reference(
+        &mut self,
+        target: impl ToSelector,
+        refname: gix::refs::FullName,
+        side: InsertSide,
+    ) -> Result<RefSelector> {
+        self.insert(target, Step::new_reference(refname), side)
+            .map(|inner| RefSelector { inner })
+    }
+
     /// Insert a new step relative to `target` (see [`InsertSide`] for how edges rewire),
     /// returning a selector to it.
-    pub fn insert(
+    pub(crate) fn insert(
         &mut self,
         target: impl ToSelector,
         step: Step,

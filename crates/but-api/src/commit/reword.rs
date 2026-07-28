@@ -3,7 +3,7 @@ use bstr::{BString, ByteSlice};
 use but_api_macros::but_api;
 use but_core::{DryRun, sync::RepoExclusive};
 use but_oplog::legacy::{OperationKind, SnapshotDetails};
-use but_rebase::graph_rebase::{Editor, LookupStep as _};
+use but_rebase::graph_rebase::Editor;
 use tracing::instrument;
 
 use super::types::CommitRewordResult;

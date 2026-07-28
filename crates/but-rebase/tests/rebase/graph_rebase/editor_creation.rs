@@ -1,6 +1,6 @@
 use anyhow::Result;
 use but_graph::{Workspace, walk::Seed};
-use but_rebase::graph_rebase::{Editor, GraphEditorOptions, testing::Testing as _};
+use but_rebase::graph_rebase::{Editor, GraphEditorOptions, Pick, testing::Testing as _};
 use but_testsupport::{StackState, graph_dag, visualize_commit_graph_all};
 use snapbox::prelude::*;
 
@@ -562,7 +562,6 @@ fn workspace_with_target_at_stack_base_no_local_main() -> Result<()> {
 #[test]
 fn ops_on_immutable_refs_fail() -> Result<()> {
     use but_rebase::graph_rebase::{
-        Step,
         mutate::{InsertSide, Reconnect},
         selector::{SelectorSet, StepRange},
     };
@@ -583,7 +582,7 @@ fn ops_on_immutable_refs_fail() -> Result<()> {
 
     // Delete and rename (replace on a ref entry).
     snapbox::assert_data_eq!(
-        editor.replace(remote, Step::None).unwrap_err().to_string(),
+        editor.remove_reference(remote).unwrap_err().to_string(),
         snapbox::str![
             "reference refs/remotes/origin/main is immutable and cannot be moved, renamed, or deleted"
         ]
@@ -644,14 +643,14 @@ fn ops_on_immutable_refs_fail() -> Result<()> {
     };
     assert_eq!(
         editor
-            .insert(remote, Step::new_pick(new_commit), InsertSide::Below)
+            .insert_pick(remote, Pick::new_pick(new_commit), InsertSide::Below)
             .unwrap_err()
             .to_string(),
         expected
     );
 
     // A mutable ref standing beside the immutable one is untouched by the guard.
-    editor.replace(stack_a, Step::None)?;
+    editor.remove_reference(stack_a)?;
 
     Ok(())
 }

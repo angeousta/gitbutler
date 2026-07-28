@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use bstr::ByteSlice as _;
-use but_rebase::graph_rebase::{Editor, LookupStep};
+use but_rebase::graph_rebase::Editor;
 use but_testsupport::{graph_workspace, visualize_commit_graph_all};
 use but_workspace::commit::squash_commits;
 use snapbox::prelude::*;

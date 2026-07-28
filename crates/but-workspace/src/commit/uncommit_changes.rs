@@ -8,7 +8,7 @@ use bstr::BString;
 use but_core::{DiffSpec, RefMetadata};
 use but_rebase::{
     commit::DateMode,
-    graph_rebase::{Editor, LookupStep, Selector, Step, SuccessfulRebase, ToCommitSelector},
+    graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase, ToCommitSelector},
 };
 
 use crate::tree_manipulation::{ChangesSource, create_tree_without_diff};
@@ -18,8 +18,8 @@ use crate::tree_manipulation::{ChangesSource, create_tree_without_diff};
 pub struct UncommitChangesOutcome<'meta, M: RefMetadata> {
     /// The successful rebase result
     pub rebase: SuccessfulRebase<'meta, M>,
-    /// Selector pointing to the modified commit (with changes removed)
-    pub commit_selector: Selector,
+    /// CommitSelector pointing to the modified commit (with changes removed)
+    pub commit_selector: CommitSelector,
 }
 
 /// A source entry for uncommitting changes from a commit.
@@ -184,7 +184,8 @@ fn uncommit_changes_no_rebase<'meta, M: RefMetadata>(
     commit: impl ToCommitSelector,
     changes: impl IntoIterator<Item = DiffSpec>,
     context_lines: u32,
-) -> std::result::Result<(Editor<'meta, M>, Selector), UncommitChangesNoRebaseError<'meta, M>> {
+) -> std::result::Result<(Editor<'meta, M>, CommitSelector), UncommitChangesNoRebaseError<'meta, M>>
+{
     match uncommit_changes_no_rebase_inner(&mut editor, commit, changes, context_lines) {
         Ok(selector) => Ok((editor, selector)),
         Err(error) => Err(UncommitChangesNoRebaseError {
@@ -199,7 +200,7 @@ fn uncommit_changes_no_rebase_inner<M: RefMetadata>(
     commit: impl ToCommitSelector,
     changes: impl IntoIterator<Item = DiffSpec>,
     context_lines: u32,
-) -> Result<Selector> {
+) -> Result<CommitSelector> {
     let (commit_selector, commit) = editor.find_selectable_commit(commit)?;
 
     if commit.clone().attach(editor.repo()).is_conflicted() {
@@ -223,7 +224,7 @@ fn uncommit_changes_no_rebase_inner<M: RefMetadata>(
         editor.new_commit(new_commit, DateMode::CommitterUpdateAuthorKeep)?
     };
 
-    editor.replace(commit_selector, Step::new_pick(new_commit_id))?;
+    editor.replace_pick(commit_selector, Pick::new_pick(new_commit_id))?;
     Ok(commit_selector)
 }
 

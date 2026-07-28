@@ -3,7 +3,7 @@
 use anyhow::{Result, bail};
 use but_core::{RefMetadata, RepositoryExt};
 use but_rebase::graph_rebase::{
-    Editor, LookupStep as _, Selector, Step, SuccessfulRebase, ToCommitSelector,
+    CommitSelector, Editor, Pick, SelectorKind, SuccessfulRebase, ToCommitSelector,
     merge_commit_changes::MergeCommitChangesOutcome,
 };
 
@@ -13,7 +13,7 @@ pub struct SquashCommitsOutcome<'meta, M: RefMetadata> {
     /// The successful rebase result.
     pub rebase: SuccessfulRebase<'meta, M>,
     /// Selector pointing to the squashed replacement commit.
-    pub commit_selector: Selector,
+    pub commit_selector: CommitSelector,
 }
 
 /// Append `message` to `combined`, inserting enough newlines so there are at
@@ -49,9 +49,9 @@ fn push_message_with_spacing(combined: &mut Vec<u8>, message: &[u8]) {
 fn construct_new_squashed_commit<'meta, M: RefMetadata>(
     mut editor: Editor<'meta, M>,
     squashed_tree: MergeCommitChangesOutcome,
-    target_commit_id: Selector,
+    target_commit_id: CommitSelector,
     combined_message: Vec<u8>,
-) -> Result<(Editor<'meta, M>, Selector)> {
+) -> Result<(Editor<'meta, M>, CommitSelector)> {
     let (target_selector, target_commit) = editor.find_selectable_commit(target_commit_id)?;
     let target_parent_ids = parent_commit_ids(&editor, target_selector)?;
 
@@ -61,30 +61,30 @@ fn construct_new_squashed_commit<'meta, M: RefMetadata>(
         squashed_tree,
         combined_message,
     )?;
-    editor.replace(target_selector, Step::new_pick(new_commit))?;
+    editor.replace_pick(target_selector, Pick::new_pick(new_commit))?;
 
     Ok((editor, target_selector))
 }
 
 fn parent_commit_ids<M: RefMetadata>(
     editor: &Editor<'_, M>,
-    selector: Selector,
+    selector: CommitSelector,
 ) -> Result<Vec<gix::ObjectId>> {
     let mut parents = editor.direct_parents(selector)?;
     parents.sort_by_key(|(_, order)| *order);
 
     parents
         .into_iter()
-        .map(|(parent_selector, _)| match editor.lookup_step(parent_selector)? {
-            Step::Pick(_) => {
-                let (_, commit) = editor.find_selectable_commit(parent_selector)?;
+        .map(|(parent_selector, _)| match editor.kind_of(parent_selector) {
+            SelectorKind::Commit(commit) => {
+                let (_, commit) = editor.find_selectable_commit(commit)?;
                 Ok(commit.id)
             }
-            Step::Reference { .. } => {
-                let (_, commit) = editor.find_reference_target(parent_selector)?;
+            SelectorKind::Reference(reference) => {
+                let (_, commit) = editor.find_reference_target(reference)?;
                 Ok(commit.id)
             }
-            Step::None => bail!(
+            SelectorKind::Removed => bail!(
                 "BUG: expected parent selector {parent_selector:?} to point to a pick or reference"
             ),
         })

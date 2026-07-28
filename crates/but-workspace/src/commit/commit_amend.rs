@@ -2,9 +2,7 @@
 
 use anyhow::{Result, bail};
 use but_core::{DiffSpec, RefMetadata};
-use but_rebase::graph_rebase::{
-    Editor, LookupStep as _, Selector, Step, SuccessfulRebase, ToCommitSelector,
-};
+use but_rebase::graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase, ToCommitSelector};
 
 use crate::commit_engine::{Destination, create_commit};
 
@@ -22,7 +20,7 @@ pub struct CommitAmendOutcome<'meta, M: RefMetadata> {
     ///
     /// A commit may not be amended if all the diff_specs are rejected. See
     /// [`create_commit`] for more details.
-    pub commit_selector: Option<Selector>,
+    pub commit_selector: Option<CommitSelector>,
     /// Rejected diff specs from commit creation. See [`create_commit`] for
     /// more details.
     pub rejected_specs: Vec<(but_core::tree::create_tree::RejectionReason, DiffSpec)>,
@@ -69,9 +67,7 @@ pub fn commit_amend<'meta, M: RefMetadata>(
     // its descendants verbatim and never moves the (immutable) refs pointing at it -
     // the amended commit would be written but stay unreachable, with this function
     // still reporting success. Fail fast instead.
-    let Step::Pick(target_pick) = editor.lookup_step(target_selector)? else {
-        bail!("BUG: Expected pick step from commit selector. This should never happen");
-    };
+    let target_pick = editor.pick_of(target_selector)?;
     if !target_pick.mutable {
         bail!(
             "cannot amend into {target_id}: the commit is immutable (not part of a mutable branch)"
@@ -108,7 +104,7 @@ pub fn commit_amend<'meta, M: RefMetadata>(
         context_lines,
     )?;
 
-    editor.replace(target_selector, Step::new_pick(new_commit_id))?;
+    editor.replace_pick(target_selector, Pick::new_pick(new_commit_id))?;
 
     Ok(CommitAmendOutcome {
         rebase: editor.rebase()?,

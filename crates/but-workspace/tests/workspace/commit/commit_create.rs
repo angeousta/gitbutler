@@ -1,8 +1,6 @@
 use anyhow::Result;
 use but_core::DiffSpec;
-use but_rebase::graph_rebase::{
-    Editor, LookupStep as _, mutate::InsertSide, selector::RelativeToRef,
-};
+use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::RelativeToRef};
 use but_workspace::commit::{ChangeSource, commit_create};
 
 use crate::ref_info::with_workspace_commit::utils::named_writable_scenario_with_description_and_graph as writable_scenario;

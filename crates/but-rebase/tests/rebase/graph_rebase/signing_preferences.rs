@@ -3,7 +3,7 @@
 use anyhow::Result;
 use but_core::commit::SignCommit;
 use but_graph::Workspace;
-use but_rebase::graph_rebase::{Editor, GraphEditorOptions, Pick, Step, cherry_pick::PickMode};
+use but_rebase::graph_rebase::{Editor, GraphEditorOptions, Pick, cherry_pick::PickMode};
 use but_testsupport::{cat_commit, graph_dag, visualize_commit_graph_all};
 
 use crate::utils::{fixture_writable_with_signing, standard_options};
@@ -38,7 +38,7 @@ fn commits_maintain_state_if_not_cherry_picked() -> Result<()> {
     let c_sel = editor.select_commit(c.detach())?;
     let mut pick = Pick::new_pick(c.detach());
     pick.sign_commit = SignCommit::No;
-    editor.replace(c_sel, Step::Pick(pick))?;
+    editor.replace_pick(c_sel, pick)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -89,7 +89,7 @@ fn commits_are_signed_by_default() -> Result<()> {
     // Remove the "b" commit so "c" gets cherry-picked
     let b = repo.rev_parse_single("b")?;
     let b_sel = editor.select_commit(b.detach())?;
-    editor.replace(b_sel, Step::None)?;
+    editor.drop_commit(b_sel)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -178,12 +178,12 @@ fn when_cherry_picking_dont_resign_if_not_set() -> Result<()> {
     let c_sel = editor.select_commit(c.detach())?;
     let mut pick = Pick::new_pick(c.detach());
     pick.sign_commit = SignCommit::No;
-    editor.replace(c_sel, Step::Pick(pick))?;
+    editor.replace_pick(c_sel, pick)?;
 
     // Remove the "b" commit so "c" gets cherry-picked
     let b = repo.rev_parse_single("b")?;
     let b_sel = editor.select_commit(b.detach())?;
-    editor.replace(b_sel, Step::None)?;
+    editor.drop_commit(b_sel)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -271,7 +271,7 @@ fn force_picked_commit_with_sign_yes_is_signed_when_otherwise_unchanged() -> Res
     let mut pick = Pick::new_pick(top_commit_id);
     pick.pick_mode = PickMode::Force;
     pick.sign_commit = SignCommit::Yes;
-    editor.replace(top_commit_sel, Step::Pick(pick))?;
+    editor.replace_pick(top_commit_sel, pick)?;
 
     let outcome = editor.rebase()?;
     let materialize_outcome = outcome.materialize()?;
@@ -356,7 +356,7 @@ fn force_picked_ancestor_does_not_sign_descendants_picked_with_sign_commit_no() 
     let mut pick = Pick::new_pick(mid_commit_id);
     pick.pick_mode = PickMode::Force;
     pick.sign_commit = SignCommit::Yes;
-    editor.replace(mid_sel, Step::Pick(pick))?;
+    editor.replace_pick(mid_sel, pick)?;
 
     let outcome = editor.rebase()?;
     let materialize_outcome = outcome.materialize()?;
@@ -457,7 +457,7 @@ fn force_picked_ancestor_triggers_cascading_signatures_on_descendants_picked_wit
     let mut pick = Pick::new_pick(mid_commit_id);
     pick.pick_mode = PickMode::Force;
     pick.sign_commit = SignCommit::Yes;
-    editor.replace(mid_sel, Step::Pick(pick))?;
+    editor.replace_pick(mid_sel, pick)?;
 
     let outcome = editor.rebase()?;
     let materialize_outcome = outcome.materialize()?;
@@ -553,7 +553,7 @@ fn commit_picked_with_sign_if_enabled_is_not_signed_when_signing_config_is_disab
     // Delete the mid commit so the top commit gets picked. The top commit should _NOT_ get signed
     // as signing config is not enabled, and there is a sign guard in place on the pick.
     let mid_sel = editor.select_commit(mid_commit_id)?;
-    editor.replace(mid_sel, Step::None)?;
+    editor.drop_commit(mid_sel)?;
 
     let outcome = editor.rebase()?;
     let materialize_outcome = outcome.materialize()?;
@@ -636,7 +636,7 @@ fn parentless_commit_force_picked_with_sign_yes_is_signed() -> Result<()> {
     let mut pick = Pick::new_pick(base_commit_id);
     pick.pick_mode = PickMode::Force;
     pick.sign_commit = SignCommit::Yes;
-    editor.replace(base_sel, Step::Pick(pick))?;
+    editor.replace_pick(base_sel, pick)?;
 
     let outcome = editor.rebase()?;
     let materialize_outcome = outcome.materialize()?;

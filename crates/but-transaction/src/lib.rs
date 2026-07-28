@@ -13,7 +13,7 @@ use but_core::{
 use but_ctx::Context;
 use but_oplog::legacy::SnapshotDetails;
 use but_rebase::graph_rebase::{
-    Editor, Step, SuccessfulRebase, mutate::InsertSide, selector::RelativeTo,
+    Editor, SuccessfulRebase, mutate::InsertSide, selector::RelativeTo,
 };
 use but_workspace::commit::{
     MoveChangesOutcome, SquashCommitsOutcome, squash_commits::MessageCombinationStrategy,
@@ -314,7 +314,7 @@ where
     pub fn remove_reference(&mut self, ref_name: &FullNameRef) -> anyhow::Result<()> {
         self.rebase(|mut editor, _, _| {
             let selector = editor.select_reference(ref_name)?;
-            editor.replace(selector, but_rebase::graph_rebase::Step::None)?;
+            editor.remove_reference(selector)?;
             let rebase = editor.rebase()?;
             Ok(((), rebase))
         })?;
@@ -522,14 +522,14 @@ where
                 .find_reference(ref_name)?
                 .peel_to_id()?
                 .detach();
-            let reference = Step::new_reference(ref_name.to_owned());
+            let reference = ref_name.to_owned();
 
             match anchor {
                 Some(but_workspace::branch::create_reference::Anchor::AtCommit {
                     commit_id,
                     position: but_workspace::branch::create_reference::Position::Below,
                 }) => {
-                    editor.insert(
+                    editor.insert_reference(
                         editor.select_commit(commit_id)?,
                         reference,
                         InsertSide::Below,
@@ -539,7 +539,7 @@ where
                     ref_name: anchor_ref,
                     position: but_workspace::branch::create_reference::Position::Above,
                 }) => {
-                    editor.insert(
+                    editor.insert_reference(
                         editor.select_reference(anchor_ref.as_ref())?,
                         reference,
                         InsertSide::Above,
@@ -551,7 +551,7 @@ where
                 }) => {
                     let anchor_oldest_commit = anchor_segment_oldest_commit_id
                         .expect("AtSegment anchor always has oldest commit resolved");
-                    editor.insert(
+                    editor.insert_reference(
                         editor.select_commit(anchor_oldest_commit)?,
                         reference,
                         InsertSide::Below,
@@ -569,7 +569,7 @@ where
                             InsertSide::Below
                         }
                     };
-                    editor.insert(
+                    editor.insert_reference(
                         editor.select_reference(anchor_ref.as_ref())?,
                         reference,
                         side,
@@ -581,7 +581,7 @@ where
                 })
                 | None => {
                     let target = editor.select_commit(target_id)?;
-                    let reference = editor.add_step(reference)?;
+                    let reference = editor.add_reference(reference)?;
                     editor.insert_edge(reference, target, 0)?;
                 }
             }

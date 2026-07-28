@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use but_api_macros::but_api;
 use but_core::{DryRun, sync::RepoExclusive};
 use but_oplog::legacy::{OperationKind, SnapshotDetails};
-use but_rebase::graph_rebase::{LookupStep as _, mutate::InsertSide, selector::RelativeTo};
+use but_rebase::graph_rebase::{mutate::InsertSide, selector::RelativeTo};
 use tracing::instrument;
 
 use crate::WorkspaceState;

@@ -3,7 +3,7 @@
 use anyhow::Result;
 use but_core::{DiffSpec, RefMetadata};
 use but_rebase::graph_rebase::{
-    Editor, LookupStep, Pick, Selector, Step, SuccessfulRebase, ToSelector, mutate::InsertSide,
+    CommitSelector, Editor, Pick, SelectorKind, SuccessfulRebase, ToSelector, mutate::InsertSide,
 };
 
 use crate::commit_engine::{Destination, create_commit};
@@ -21,7 +21,7 @@ pub struct CommitCreateOutcome<'meta, M: RefMetadata> {
     ///
     /// A commit may not be created if all the diff_specs are rejected. See
     /// [`create_commit`] for more details.
-    pub commit_selector: Option<Selector>,
+    pub commit_selector: Option<CommitSelector>,
     /// Rejected diff specs from commit creation. See [`create_commit`] for
     /// more details.
     pub rejected_specs: Vec<(but_core::tree::create_tree::RejectionReason, DiffSpec)>,
@@ -58,7 +58,7 @@ pub fn commit_create<'meta, M: RefMetadata>(
 ) -> Result<CommitCreateOutcome<'meta, M>> {
     let relative_to_selector = relative_to.to_selector(&editor)?;
     let parent_commit_id =
-        parent_commit_id_for_new_commit(&editor, editor.lookup_step(relative_to_selector)?, side)?;
+        parent_commit_id_for_new_commit(&editor, editor.kind_of(relative_to_selector), side)?;
 
     // Clone before `create_commit` consumes the vec — needed afterwards
     // to determine which changes were consumed (not rejected).
@@ -91,9 +91,9 @@ pub fn commit_create<'meta, M: RefMetadata>(
         context_lines,
     )?;
 
-    let commit_selector = editor.insert(
+    let commit_selector = editor.insert_pick(
         relative_to_selector,
-        Step::new_untracked_pick(new_commit_id),
+        Pick::new_untracked_pick(new_commit_id),
         side,
     )?;
 
@@ -101,8 +101,8 @@ pub fn commit_create<'meta, M: RefMetadata>(
     // declaration has to say so — every other write path (apply, move_branch, create_reference)
     // already declares what it brings in. This one relied on the vb-toml write-back noticing
     // afterwards, which meant a DERIVED view was authoring the declaration.
-    let landed_on = match editor.lookup_step(relative_to_selector)? {
-        Step::Reference { refname, .. } => Some(refname),
+    let landed_on = match editor.kind_of(relative_to_selector) {
+        SelectorKind::Reference(reference) => Some(editor.lookup_reference(reference)?),
         _ => None,
     };
     let mut rebase = editor.rebase()?;
@@ -119,17 +119,20 @@ pub fn commit_create<'meta, M: RefMetadata>(
 
 fn parent_commit_id_for_new_commit<'meta, M: RefMetadata>(
     editor: &Editor<'meta, M>,
-    target_step: Step,
+    target_kind: SelectorKind,
     side: InsertSide,
 ) -> Result<Option<gix::ObjectId>> {
-    Ok(match (target_step, side) {
-        (Step::Pick(Pick { id, .. }), InsertSide::Above) => Some(id),
-        (Step::Pick(Pick { id, .. }), InsertSide::Below) => {
-            let commit = editor.find_commit(id)?;
+    Ok(match (target_kind, side) {
+        (SelectorKind::Commit(commit), InsertSide::Above) => Some(editor.lookup_pick(commit)?),
+        (SelectorKind::Commit(commit), InsertSide::Below) => {
+            let commit = editor.find_commit(editor.lookup_pick(commit)?)?;
             commit.parents.first().copied()
         }
-        (Step::Reference { refname, .. }, _) => Some(editor.find_reference_target(refname)?.1.id),
-        (Step::None, _) => None,
+        (SelectorKind::Reference(reference), _) => {
+            let refname = editor.lookup_reference(reference)?;
+            Some(editor.find_reference_target(refname)?.1.id)
+        }
+        (SelectorKind::Removed, _) => None,
     })
 }
 

@@ -1,7 +1,7 @@
 //! These tests exercise the insert operation.
 use anyhow::{Context, Result};
 use but_graph::Workspace;
-use but_rebase::graph_rebase::{Editor, Step, mutate::InsertSide};
+use but_rebase::graph_rebase::{Editor, Pick, mutate::InsertSide};
 use but_testsupport::{git_status, graph_dag, visualize_commit_graph_all};
 use snapbox::prelude::*;
 
@@ -50,7 +50,7 @@ fn insert_below_merge_commit() -> Result<()> {
         .select_commit(merge_id.detach())
         .context("Failed to find commit a in editor graph")?;
     // replace it with the new one
-    editor.insert(selector, Step::new_pick(new_commit), InsertSide::Below)?;
+    editor.insert_pick(selector, Pick::new_pick(new_commit), InsertSide::Below)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -146,9 +146,9 @@ fn insert_below_merge_commit_excluded_mappings() -> Result<()> {
         .select_commit(merge_id.detach())
         .context("Failed to find commit a in editor graph")?;
     // replace it with the new one
-    editor.insert(
+    editor.insert_pick(
         selector,
-        Step::new_untracked_pick(new_commit),
+        Pick::new_untracked_pick(new_commit),
         InsertSide::Below,
     )?;
 
@@ -245,7 +245,7 @@ fn insert_above_commit_with_two_children() -> Result<()> {
         .select_commit(base_id.detach())
         .context("Failed to find commit a in editor graph")?;
     // replace it with the new one
-    editor.insert(selector, Step::new_pick(new_commit), InsertSide::Above)?;
+    editor.insert_pick(selector, Pick::new_pick(new_commit), InsertSide::Above)?;
 
     let outcome = editor.rebase()?;
     let overlayed =

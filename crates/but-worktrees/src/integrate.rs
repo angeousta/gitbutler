@@ -1,9 +1,7 @@
 use anyhow::{Context as _, Result, bail};
 use bstr::BString;
 use but_core::{RefMetadata, RepositoryExt as _};
-use but_rebase::graph_rebase::{
-    Editor, LookupStep as _, Step, SuccessfulRebase, mutate::InsertSide,
-};
+use but_rebase::graph_rebase::{Editor, Pick, SuccessfulRebase, mutate::InsertSide};
 use gix::prelude::ObjectIdExt as _;
 use serde::{Deserialize, Serialize};
 
@@ -185,9 +183,9 @@ fn worktree_integration_inner<'meta, M: RefMetadata>(
 
     // The squash commit becomes the new tip of `target`; everything that
     // pointed at the old tip (including the workspace commit) follows.
-    let squash_selector = editor.insert(
+    let squash_selector = editor.insert_pick(
         target,
-        Step::new_untracked_pick(squash_id),
+        Pick::new_untracked_pick(squash_id),
         InsertSide::Below,
     )?;
 

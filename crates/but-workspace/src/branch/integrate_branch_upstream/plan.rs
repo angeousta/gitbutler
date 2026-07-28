@@ -6,13 +6,14 @@ use anyhow::{Context as _, Result, bail};
 use but_core::{ChangeId, RefMetadata, RepositoryExt};
 use but_error::bail_precondition;
 use but_rebase::graph_rebase::{
-    Editor, LookupStep, Selector, Step,
+    Editor, Pick, Selector,
     mutate::Reconnect,
     selector::{SelectorSet, StepRange},
 };
 
 use crate::graph_manipulation::{
-    already_connected_parent_for_step, connect_parent_step, disconnect_selector_from_all_parents,
+    ParentNode, already_connected_parent_for_step, connect_parent_step,
+    disconnect_selector_from_all_parents,
 };
 use crate::{divergence::TargetCommitRelation, graph_manipulation::determine_parent_selector};
 
@@ -330,7 +331,7 @@ pub(crate) fn integration_steps_into_segment_nodes<M: RefMetadata>(
     // Step 2. We build the new local branch out of the steps.
     // We start by disconnecting all the parents of the local branch reference step, as we will connect it to the new
     // set of commits.
-    let child_most = editor.select_reference(ref_name)?;
+    let child_most: Selector = editor.select_reference(ref_name)?.into();
     disconnect_selector_from_all_parents(editor, child_most)?;
     let mut parent_most = child_most;
 
@@ -367,13 +368,13 @@ fn integration_steps_to_segment_steps_for_editor<M: RefMetadata>(
     editor: &mut Editor<'_, M>,
     ref_name: &gix::refs::FullNameRef,
     steps: &[PreparedIntegrationStep],
-) -> Result<Vec<Step>> {
-    let mut out = vec![Step::new_reference(ref_name.to_owned())];
+) -> Result<Vec<ParentNode>> {
+    let mut out = vec![ParentNode::Reference(ref_name.to_owned())];
 
     for step in steps.iter().rev() {
         match step {
             PreparedIntegrationStep::Pick { commit_id, .. } => {
-                out.push(existing_or_new_pick_step(editor, *commit_id)?);
+                out.push(ParentNode::Pick(existing_or_new_pick(editor, *commit_id)?));
             }
             PreparedIntegrationStep::Merge { commit_id } => {
                 let merge_commit =
@@ -385,18 +386,15 @@ fn integration_steps_to_segment_steps_for_editor<M: RefMetadata>(
                     .iter()
                     .copied()
                     .collect::<Vec<_>>();
-                let mut commit_to_merge = Step::new_untracked_pick(*commit_id);
-                let Step::Pick(pick) = &mut commit_to_merge else {
-                    bail!("BUG: expected merge side parent to be a pick step");
-                };
-                pick.preserved_parents = Some(preserved_parents);
-                let commit_to_merge = editor.add_step(commit_to_merge)?;
-                let merge_commit = editor.add_step(Step::new_untracked_pick(merge_commit))?;
+                let mut commit_to_merge = Pick::new_untracked_pick(*commit_id);
+                commit_to_merge.preserved_parents = Some(preserved_parents);
+                let commit_to_merge = editor.add_pick(commit_to_merge)?;
+                let merge_commit = editor.add_pick(Pick::new_untracked_pick(merge_commit))?;
                 // The merged side is the merge's only parent for now; the rebuilt chain's
                 // parent prepends at parent number 0 later (`connect_parent_step`), shifting it to
                 // the merge-side lane.
                 editor.insert_edge(merge_commit, commit_to_merge, 0)?;
-                out.push(editor.lookup_step(merge_commit)?);
+                out.push(ParentNode::Pick(editor.pick_of(merge_commit)?));
             }
         }
     }
@@ -415,12 +413,12 @@ fn integration_steps_to_segment_steps_for_editor<M: RefMetadata>(
 /// Returns either the existing pick step for `commit_id` after detaching the
 /// selected parent edges, or a brand-new pick step when the commit is not yet
 /// selectable in the editor.
-fn existing_or_new_pick_step<M: RefMetadata>(
+fn existing_or_new_pick<M: RefMetadata>(
     editor: &mut Editor<'_, M>,
     commit_id: gix::ObjectId,
-) -> Result<Step> {
+) -> Result<Pick> {
     if let Some(existing) = editor.try_select_commit(commit_id) {
-        let parents_to_disconnect = determine_parent_selector(editor, existing)?;
+        let parents_to_disconnect = determine_parent_selector(editor, existing.into())?;
         editor.disconnect_range_from(
             StepRange {
                 child: existing,
@@ -434,15 +432,13 @@ fn existing_or_new_pick_step<M: RefMetadata>(
         // The integration rebuilds this commit onto new parents, so it must be
         // cherry-picked. Reused upstream commits live in immutable segments
         // (they aren't reachable from HEAD), so force them mutable here.
-        let mut step = editor.lookup_step(existing)?;
-        if let Step::Pick(pick) = &mut step
-            && !pick.mutable
-        {
+        let mut pick = editor.pick_of(existing)?;
+        if !pick.mutable {
             pick.mutable = true;
-            editor.replace(existing, step.clone())?;
+            editor.replace_pick(existing, pick.clone())?;
         }
-        return Ok(step);
+        return Ok(pick);
     }
 
-    Ok(Step::new_pick(commit_id))
+    Ok(Pick::new_pick(commit_id))
 }

@@ -4,9 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use but_core::RefMetadata;
-use but_rebase::graph_rebase::{
-    Editor, LookupStep, Pick, Selector, Step, workspace::ReferenceStatus,
-};
+use but_rebase::graph_rebase::{Editor, Selector, SelectorKind, workspace::ReferenceStatus};
 use gix::prelude::ObjectIdExt;
 use renderdag::{Ancestor, GraphRowRenderer, LinkLine, NodeLine, PadLine, Renderer};
 
@@ -191,12 +189,12 @@ fn stack_rows<M: RefMetadata>(
 }
 
 fn is_visible_step<M: RefMetadata>(editor: &Editor<'_, M>, selector: Selector) -> Result<bool> {
-    Ok(match editor.lookup_step(selector)? {
-        Step::Pick(_) => true,
-        Step::Reference { refname, .. } => {
-            refname.category() == Some(gix::refs::Category::LocalBranch)
+    Ok(match editor.kind_of(selector) {
+        SelectorKind::Commit(_) => true,
+        SelectorKind::Reference(reference) => {
+            editor.lookup_reference(reference)?.category() == Some(gix::refs::Category::LocalBranch)
         }
-        Step::None => false,
+        SelectorKind::Removed => false,
     })
 }
 
@@ -234,10 +232,12 @@ fn visible_parents<M: RefMetadata>(
 /// Deterministic ordering key for seed tips: commits before references, then by
 /// id / refname. Mirrors `graph_rebase::testing::compare_heads`.
 fn seed_key<M: RefMetadata>(editor: &Editor<'_, M>, selector: Selector) -> Result<(u8, String)> {
-    Ok(match editor.lookup_step(selector)? {
-        Step::Pick(Pick { id, .. }) => (0, id.to_string()),
-        Step::Reference { refname, .. } => (1, refname.as_bstr().to_string()),
-        Step::None => (2, String::new()),
+    Ok(match editor.kind_of(selector) {
+        SelectorKind::Commit(commit) => (0, editor.lookup_pick(commit)?.to_string()),
+        SelectorKind::Reference(reference) => {
+            (1, editor.lookup_reference(reference)?.as_bstr().to_string())
+        }
+        SelectorKind::Removed => (2, String::new()),
     })
 }
 
@@ -400,18 +400,19 @@ fn row_data<M: RefMetadata>(
     reference_status: &HashMap<Selector, ReferenceStatus>,
     commit_state: &HashMap<Selector, CommitState>,
 ) -> Result<GraphRowData> {
-    Ok(match editor.lookup_step(selector)? {
-        Step::Pick(Pick { id, .. }) => GraphRowData::Commit {
-            commit: but_core::Commit::from_id(id.attach(editor.repo()))?.into(),
+    Ok(match editor.kind_of(selector) {
+        SelectorKind::Commit(commit) => GraphRowData::Commit {
+            commit: but_core::Commit::from_id(editor.lookup_pick(commit)?.attach(editor.repo()))?
+                .into(),
             state: commit_state
                 .get(&selector)
                 .cloned()
                 .unwrap_or(CommitState::LocalOnly),
         },
-        Step::Reference { refname, .. } => GraphRowData::Reference {
-            ref_name: refname,
+        SelectorKind::Reference(reference) => GraphRowData::Reference {
+            ref_name: editor.lookup_reference(reference)?,
             additional_ref_info: reference_status.get(&selector).cloned(),
         },
-        Step::None => unreachable!("None steps are not visible rows"),
+        SelectorKind::Removed => unreachable!("None steps are not visible rows"),
     })
 }

@@ -1,10 +1,10 @@
 //! Exercises the step option for whether a step should be allowed to enter a conflicted state.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use but_graph::Workspace;
 use but_rebase::{
     commit::DateMode,
-    graph_rebase::{Editor, LookupStep, Step, mutate::InsertSide},
+    graph_rebase::{Editor, Pick, mutate::InsertSide},
 };
 use but_testsupport::{cat_commit, graph_dag, visualize_commit_graph_all};
 use snapbox::prelude::*;
@@ -38,7 +38,7 @@ fn by_default_conflicts_are_allowed() -> Result<()> {
     // Replacing b with none will cause c to conflict
     let b = repo.rev_parse_single("b")?;
     let b_sel = editor.select_commit(b.detach())?;
-    editor.replace(b_sel, Step::None)?;
+    editor.drop_commit(b_sel)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -112,16 +112,14 @@ fn if_a_commit_has_been_configured_not_to_conflict_but_ends_up_conflicted_an_err
     // Replacing b with none will cause c to conflict
     let b = repo.rev_parse_single("b")?;
     let b_sel = editor.select_commit(b.detach())?;
-    editor.replace(b_sel, Step::None)?;
+    editor.drop_commit(b_sel)?;
 
     // Set c to disallow conflicts
     let c = repo.rev_parse_single("c")?;
     let c_sel = editor.select_commit(c.detach())?;
-    let Step::Pick(mut c_pick) = editor.lookup_step(c_sel)? else {
-        bail!("c_sel should be a pick");
-    };
+    let mut c_pick = editor.pick_of(c_sel)?;
     c_pick.conflictable = false;
-    editor.replace(c_sel, Step::Pick(c_pick))?;
+    editor.replace_pick(c_sel, c_pick)?;
 
     // We should see an error given saying C ended up being conflicted
     snapbox::assert_data_eq!(
@@ -168,16 +166,14 @@ fn if_a_commit_has_been_configured_not_to_conflict_and_doesnt_end_up_conflicted_
     let mut empty = editor.empty_commit()?;
     empty.message = b"I'm a new commit! Hello there".into();
     let empty_id = editor.new_commit(empty, DateMode::CommitterKeepAuthorKeep)?;
-    editor.insert(b_sel, Step::new_pick(empty_id), InsertSide::Above)?;
+    editor.insert_pick(b_sel, Pick::new_pick(empty_id), InsertSide::Above)?;
 
     // Set c to disallow conflicts
     let c = repo.rev_parse_single("c")?;
     let c_sel = editor.select_commit(c.detach())?;
-    let Step::Pick(mut c_pick) = editor.lookup_step(c_sel)? else {
-        bail!("c_sel should be a pick");
-    };
+    let mut c_pick = editor.pick_of(c_sel)?;
     c_pick.conflictable = false;
-    editor.replace(c_sel, Step::Pick(c_pick))?;
+    editor.replace_pick(c_sel, c_pick)?;
 
     let outcome = editor.rebase()?;
     let overlayed =

@@ -2,7 +2,7 @@
 
 use anyhow::{Context as _, Result};
 use but_core::RefMetadata;
-use but_rebase::graph_rebase::{Editor, LookupStep, Pick, Selector, Step, ToSelector};
+use but_rebase::graph_rebase::{CommitSelector, Editor, Selector, SelectorKind, ToSelector};
 use std::{borrow::Cow, collections::HashMap};
 
 use crate::graph_manipulation::traverse_nodes;
@@ -11,11 +11,11 @@ use crate::graph_manipulation::traverse_nodes;
 #[derive(Debug)]
 pub(crate) struct BranchMergeBaseCommits {
     /// Local branch first-parent commits from tip down to, but excluding, the merge base.
-    pub(crate) local_commits: Vec<Selector>,
+    pub(crate) local_commits: Vec<CommitSelector>,
     /// Upstream branch first-parent commits from tip down to, but excluding, the merge base.
-    pub(crate) upstream_commits: Vec<Selector>,
+    pub(crate) upstream_commits: Vec<CommitSelector>,
     /// Shared merge base between the local branch and its upstream.
-    pub(crate) merge_base: Selector,
+    pub(crate) merge_base: CommitSelector,
 }
 
 /// How a candidate commit relates to a comparison target branch.
@@ -97,7 +97,7 @@ pub(crate) fn get_commits_until_merge_base<'a, M: RefMetadata>(
 /// Returns the commit ids for all provided selectors in iteration order.
 pub(crate) fn commit_ids_from_selectors<M: RefMetadata>(
     editor: &Editor<'_, M>,
-    selectors: impl IntoIterator<Item = Selector>,
+    selectors: impl IntoIterator<Item = CommitSelector>,
 ) -> Result<Vec<gix::ObjectId>> {
     selectors
         .into_iter()
@@ -114,7 +114,7 @@ pub(crate) fn find_local_commit_until_merge_base<M: RefMetadata>(
     commit_id: gix::ObjectId,
     merge_base: gix::ObjectId,
     editor: &Editor<'_, M>,
-) -> Result<Option<Selector>> {
+) -> Result<Option<CommitSelector>> {
     let local_tip = tip_for_ref(editor, ref_name, editor.repo())?;
     let mut path = first_parent_path_until(editor, local_tip, |selector| {
         editor.lookup_pick(*selector).ok() == Some(merge_base)
@@ -146,7 +146,7 @@ pub(crate) fn find_local_commit_until_merge_base<M: RefMetadata>(
 pub(crate) fn classify_selectors_against_target_ref<M: RefMetadata>(
     editor: &Editor<'_, M>,
     target_ref_selector: Selector,
-    candidate_selectors: &[Selector],
+    candidate_selectors: &[CommitSelector],
 ) -> Result<HashMap<gix::ObjectId, TargetCommitRelation>> {
     let target_reachable_selectors = traverse_nodes(editor, target_ref_selector)?;
     candidate_selectors
@@ -154,7 +154,7 @@ pub(crate) fn classify_selectors_against_target_ref<M: RefMetadata>(
         .copied()
         .map(|candidate_selector| {
             let candidate_commit_id = editor.lookup_pick(candidate_selector)?;
-            let relation = if target_reachable_selectors.contains(&candidate_selector) {
+            let relation = if target_reachable_selectors.contains(&candidate_selector.into()) {
                 TargetCommitRelation::HistoricallyIntegrated {
                     target_commit_id: candidate_commit_id,
                 }
@@ -169,14 +169,15 @@ pub(crate) fn classify_selectors_against_target_ref<M: RefMetadata>(
 fn first_pick_parent<M: RefMetadata>(
     editor: &Editor<'_, M>,
     selector: Selector,
-) -> Result<Selector> {
+) -> Result<CommitSelector> {
     let mut adjacent = editor.direct_parents(selector)?;
     adjacent.extend(editor.direct_children(selector)?);
     adjacent.sort_by_key(|(_, order)| *order);
     adjacent
         .into_iter()
-        .find_map(|(candidate, _)| {
-            matches!(editor.lookup_step(candidate).ok()?, Step::Pick(_)).then_some(candidate)
+        .find_map(|(candidate, _)| match editor.kind_of(candidate) {
+            SelectorKind::Commit(commit) => Some(commit),
+            _ => None,
         })
         .ok_or_else(|| anyhow::anyhow!("Expected reference selector to point to a commit"))
 }
@@ -185,7 +186,7 @@ fn tip_for_ref<M: RefMetadata>(
     editor: &Editor<'_, M>,
     ref_name: &gix::refs::FullNameRef,
     repo: &gix::Repository,
-) -> Result<Selector> {
+) -> Result<CommitSelector> {
     let reference_selector = ref_name.to_selector(editor)?;
     let head_id = repo.head_id()?.detach();
     if let Some(child_on_head_path) =
@@ -203,7 +204,7 @@ fn child_on_head_first_parent_path<M: RefMetadata>(
     editor: &Editor<'_, M>,
     reference_selector: Selector,
     head_id: gix::ObjectId,
-) -> Result<Option<Selector>> {
+) -> Result<Option<CommitSelector>> {
     let head_selector = editor.select_commit(head_id)?;
     let mut current = Some(head_selector);
     while let Some(selector) = current {
@@ -220,23 +221,18 @@ fn child_on_head_first_parent_path<M: RefMetadata>(
 
 fn find_first_parent_merge_base<M: RefMetadata>(
     editor: &Editor<'_, M>,
-    local_tip: Selector,
+    local_tip: CommitSelector,
     upstream_ancestors: &HashMap<gix::ObjectId, Selector>,
 ) -> Result<Option<gix::ObjectId>> {
     let mut current = Some(local_tip);
     while let Some(selector) = current {
-        let Step::Pick(Pick {
-            id,
-            preserved_parents,
-            ..
-        }) = editor.lookup_step(selector)?
-        else {
+        let Ok(pick) = editor.pick_of(selector) else {
             return Ok(None);
         };
-        if upstream_ancestors.contains_key(&id) {
-            return Ok(Some(id));
+        if upstream_ancestors.contains_key(&pick.id) {
+            return Ok(Some(pick.id));
         }
-        if let Some(preserved_parents) = preserved_parents {
+        if let Some(preserved_parents) = pick.preserved_parents {
             for parent_id in preserved_parents {
                 if upstream_ancestors.contains_key(&parent_id) {
                     return Ok(Some(parent_id));
@@ -254,23 +250,20 @@ fn find_first_parent_merge_base<M: RefMetadata>(
 
 fn traverse_pick_ancestor_ids<M: RefMetadata>(
     editor: &Editor<'_, M>,
-    tip: Selector,
+    tip: CommitSelector,
 ) -> Result<HashMap<gix::ObjectId, Selector>> {
     let mut out = HashMap::new();
-    let mut seen = std::collections::HashSet::from([tip]);
-    let mut tips = vec![tip];
+    let mut seen = std::collections::HashSet::from([tip.into()]);
+    let mut tips: Vec<Selector> = vec![tip.into()];
 
     while let Some(tip) = tips.pop() {
-        let preserved_parents = match editor.lookup_step(tip)? {
-            Step::Pick(Pick {
-                id,
-                preserved_parents,
-                ..
-            }) => {
-                out.entry(id).or_insert(tip);
-                preserved_parents
+        let preserved_parents = match editor.kind_of(tip) {
+            SelectorKind::Commit(commit) => {
+                let pick = editor.pick_of(commit)?;
+                out.entry(pick.id).or_insert(tip);
+                pick.preserved_parents
             }
-            Step::Reference { .. } | Step::None => None,
+            SelectorKind::Reference(_) | SelectorKind::Removed => None,
         };
 
         for (parent, _) in editor.direct_parents(tip)? {
@@ -283,9 +276,9 @@ fn traverse_pick_ancestor_ids<M: RefMetadata>(
             for parent_id in preserved_parents {
                 out.entry(parent_id).or_insert(tip);
                 if let Some(parent) = editor.try_select_commit(parent_id)
-                    && seen.insert(parent)
+                    && seen.insert(parent.into())
                 {
-                    tips.push(parent);
+                    tips.push(parent.into());
                 }
             }
         }
@@ -296,26 +289,30 @@ fn traverse_pick_ancestor_ids<M: RefMetadata>(
 
 fn first_parent<M: RefMetadata>(
     editor: &Editor<'_, M>,
-    selector: Selector,
-) -> Result<Option<Selector>> {
+    selector: CommitSelector,
+) -> Result<Option<CommitSelector>> {
     let mut parents = editor.direct_parents(selector)?;
     parents.sort_by_key(|(_, order)| *order);
     for (parent, _) in parents {
-        match editor.lookup_step(parent)? {
-            Step::Pick(_) => return Ok(Some(parent)),
-            Step::Reference { .. } | Step::None => {
-                if let Some(parent) = first_parent(editor, parent)? {
+        match editor.kind_of(parent) {
+            SelectorKind::Commit(commit) => return Ok(Some(commit)),
+            SelectorKind::Reference(reference) => {
+                if let Some(parent) = first_parent_through(editor, reference.into())? {
+                    return Ok(Some(parent));
+                }
+            }
+            SelectorKind::Removed => {
+                if let Some(parent) = first_parent_through(editor, parent)? {
                     return Ok(Some(parent));
                 }
             }
         }
     }
 
-    let Step::Pick(Pick {
-        preserved_parents: Some(parents),
-        ..
-    }) = editor.lookup_step(selector)?
-    else {
+    let Ok(pick) = editor.pick_of(selector) else {
+        return Ok(None);
+    };
+    let Some(parents) = pick.preserved_parents else {
         return Ok(None);
     };
 
@@ -325,11 +322,32 @@ fn first_parent<M: RefMetadata>(
         .and_then(|parent| editor.try_select_commit(parent)))
 }
 
+/// Continue the first-parent descent through a non-commit entry (a reference or a removed
+/// entry sitting on the path) down to the next commit.
+fn first_parent_through<M: RefMetadata>(
+    editor: &Editor<'_, M>,
+    waypoint: Selector,
+) -> Result<Option<CommitSelector>> {
+    let mut parents = editor.direct_parents(waypoint)?;
+    parents.sort_by_key(|(_, order)| *order);
+    for (parent, _) in parents {
+        match editor.kind_of(parent) {
+            SelectorKind::Commit(commit) => return Ok(Some(commit)),
+            SelectorKind::Reference(_) | SelectorKind::Removed => {
+                if let Some(parent) = first_parent_through(editor, parent)? {
+                    return Ok(Some(parent));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn first_parent_path_until<M: RefMetadata>(
     editor: &Editor<'_, M>,
-    tip: Selector,
-    mut stop: impl FnMut(&Selector) -> bool,
-) -> Result<Vec<Selector>> {
+    tip: CommitSelector,
+    mut stop: impl FnMut(&CommitSelector) -> bool,
+) -> Result<Vec<CommitSelector>> {
     let mut path = Vec::new();
     let mut current = Some(tip);
     while let Some(selector) = current {

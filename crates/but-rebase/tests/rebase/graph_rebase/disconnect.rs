@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 use but_graph::Workspace;
-use but_rebase::graph_rebase::{Editor, Step, mutate::Reconnect, selector};
+use but_rebase::graph_rebase::{Editor, mutate::Reconnect, selector};
 use but_testsupport::{git_status, graph_dag, visualize_commit_graph_all};
 use gix::prelude::ObjectIdExt;
 
@@ -51,7 +51,7 @@ fn disconnect_and_remove_middle_commit_in_linear_history() -> Result<()> {
         selector::SelectorSet::All,
         Reconnect::Heal,
     )?;
-    editor.replace(b_selector, Step::None)?;
+    editor.drop_commit(b_selector)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -127,8 +127,8 @@ fn disconnect_and_remove_two_middle_commits_in_linear_history() -> Result<()> {
         selector::SelectorSet::All,
         Reconnect::Heal,
     )?;
-    editor.replace(b_selector, Step::None)?;
-    editor.replace(a_selector, Step::None)?;
+    editor.drop_commit(b_selector)?;
+    editor.drop_commit(a_selector)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -202,7 +202,7 @@ fn disconnect_and_remove_commit_in_merge_history_rewires_children() -> Result<()
         selector::SelectorSet::All,
         Reconnect::Heal,
     )?;
-    editor.replace(a_selector, Step::None)?;
+    editor.drop_commit(a_selector)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -293,7 +293,7 @@ fn disconnect_and_remove_merge_with_two_parents_and_two_children() -> Result<()>
         selector::SelectorSet::All,
         Reconnect::Heal,
     )?;
-    editor.replace(merge_selector, Step::None)?;
+    editor.drop_commit(merge_selector)?;
 
     let outcome = editor.rebase()?;
     let overlayed =

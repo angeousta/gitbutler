@@ -3,7 +3,7 @@
 use anyhow::bail;
 use but_core::RefMetadata;
 use but_rebase::graph_rebase::{
-    Editor, LookupStep as _, SuccessfulRebase, ToCommitSelector, ToSelector,
+    Editor, SuccessfulRebase, ToCommitSelector, ToSelector,
     mutate::{InsertSide, Reconnect},
     selector::{RelativeTo, SelectorSet, StepRange},
 };
@@ -69,18 +69,13 @@ fn move_one<'meta, M: RefMetadata>(
         parent: subject_commit_selector,
     };
 
-    // Step 1: Determine the parents to disconnect.
-    let parent_to_disconnect = determine_parent_selector(&editor, subject_commit_selector)?;
-
-    // Step 2: Disconnect
+    let parent_to_disconnect = determine_parent_selector(&editor, subject_commit_selector.into())?;
     editor.disconnect_range_from(
         commit_range.clone(),
         SelectorSet::All,
         parent_to_disconnect,
         Reconnect::Heal,
     )?;
-
-    // Step 3: Insert
     editor.insert_range(anchor, commit_range, side)?;
     Ok(editor)
 }

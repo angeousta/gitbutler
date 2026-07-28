@@ -5,7 +5,7 @@ use bstr::BStr;
 use but_core::RefMetadata;
 use but_rebase::{
     commit::DateMode,
-    graph_rebase::{Editor, Selector, Step, SuccessfulRebase, ToCommitSelector},
+    graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase, ToCommitSelector},
 };
 
 /// This action will rewrite a commit and any relevant history so it uses
@@ -16,13 +16,13 @@ pub fn reword<'meta, M: RefMetadata>(
     mut editor: Editor<'meta, M>,
     commit: impl ToCommitSelector,
     new_message: &BStr,
-) -> Result<(SuccessfulRebase<'meta, M>, Selector)> {
+) -> Result<(SuccessfulRebase<'meta, M>, CommitSelector)> {
     let (target_selector, mut commit) = editor.find_selectable_commit(commit)?;
 
     commit.message = new_message.to_owned();
     let new_id = editor.new_commit(commit, DateMode::CommitterUpdateAuthorKeep)?;
 
-    editor.replace(target_selector, Step::new_pick(new_id))?;
+    editor.replace_pick(target_selector, Pick::new_pick(new_id))?;
 
     let outcome = editor.rebase()?;
 

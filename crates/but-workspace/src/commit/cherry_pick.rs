@@ -6,7 +6,7 @@ use anyhow::bail;
 use but_core::{RefMetadata, commit::Headers};
 use but_rebase::commit::DateMode;
 use but_rebase::graph_rebase::{
-    Editor, Selector, Step, SuccessfulRebase, ToSelector as _, mutate::InsertSide,
+    CommitSelector, Editor, Pick, Selector, SuccessfulRebase, ToSelector as _, mutate::InsertSide,
     selector::RelativeTo,
 };
 
@@ -24,7 +24,7 @@ pub fn cherry_pick_commits<'meta, M: RefMetadata>(
     source_commits: impl IntoIterator<Item = gix::ObjectId>,
     relative_to: RelativeTo,
     side: InsertSide,
-) -> anyhow::Result<(SuccessfulRebase<'meta, M>, Vec<Selector>)> {
+) -> anyhow::Result<(SuccessfulRebase<'meta, M>, Vec<CommitSelector>)> {
     let mut seen = HashSet::new();
     let sources = source_commits
         .into_iter()
@@ -53,10 +53,11 @@ pub fn cherry_pick_commits<'meta, M: RefMetadata>(
         let template_id = editor.new_commit(template, DateMode::CommitterUpdateAuthorKeep)?;
 
         let (anchor, insert_side) = match previous_selector {
-            Some(selector) => (selector, InsertSide::Above),
+            Some(selector) => (Selector::from(selector), InsertSide::Above),
             None => (target, side),
         };
-        let selector = editor.insert(anchor, Step::new_untracked_pick(template_id), insert_side)?;
+        let selector =
+            editor.insert_pick(anchor, Pick::new_untracked_pick(template_id), insert_side)?;
         inserted_selectors.push(selector);
         previous_selector = Some(selector);
     }

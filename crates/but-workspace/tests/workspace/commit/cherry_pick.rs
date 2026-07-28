@@ -1,5 +1,5 @@
 use but_core::Commit;
-use but_rebase::graph_rebase::{Editor, LookupStep as _, mutate::InsertSide, selector::RelativeTo};
+use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::RelativeTo};
 use but_testsupport::visualize_commit_graph_all;
 use gix::prelude::ObjectIdExt as _;
 use snapbox::IntoData;

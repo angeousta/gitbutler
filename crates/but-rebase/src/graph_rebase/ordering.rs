@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Result, bail};
 use but_core::RefMetadata;
 
-use crate::graph_rebase::{Editor, PickIndex, Selector, ToCommitSelector, util};
+use crate::graph_rebase::{CommitSelector, Editor, PickIndex, ToCommitSelector, util};
 
 impl<M: RefMetadata> Editor<'_, M> {
     /// Order commit selectors by parentage, with parents first and children last.
@@ -24,7 +24,10 @@ impl<M: RefMetadata> Editor<'_, M> {
     ///
     /// The ranker considers only selected commit ids and exits traversal early once all selected
     /// commits have been ranked.
-    pub fn order_commit_selectors_by_parentage<I, S>(&self, selectors: I) -> Result<Vec<Selector>>
+    pub fn order_commit_selectors_by_parentage<I, S>(
+        &self,
+        selectors: I,
+    ) -> Result<Vec<CommitSelector>>
     where
         I: IntoIterator<Item = S>,
         S: ToCommitSelector,
@@ -74,7 +77,7 @@ impl<M: RefMetadata> Editor<'_, M> {
 
 #[derive(Debug, Clone, Copy)]
 struct SelectedCommit {
-    selector: Selector,
+    selector: CommitSelector,
     id: gix::ObjectId,
     input_order: usize,
 }

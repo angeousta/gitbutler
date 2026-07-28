@@ -2,7 +2,7 @@ use crate::{WorkspaceState, commit::json::ChangesSource};
 use but_api_macros::but_api;
 use but_core::{DiffSpec, DryRun, sync::RepoExclusive};
 use but_oplog::legacy::{OperationKind, SnapshotDetails};
-use but_rebase::graph_rebase::{Editor, LookupStep as _, mutate::InsertSide, selector::RelativeTo};
+use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::RelativeTo};
 use but_workspace::commit::ChangeSource;
 use gix::bstr::ByteSlice;
 use tracing::instrument;

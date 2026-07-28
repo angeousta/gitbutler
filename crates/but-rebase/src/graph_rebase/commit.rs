@@ -7,7 +7,7 @@ use gix::prelude::ObjectIdExt;
 
 use crate::{
     commit::{DateMode, create},
-    graph_rebase::{Editor, Selector, ToCommitSelector, ToReferenceSelector},
+    graph_rebase::{CommitSelector, Editor, ToCommitSelector, ToReferenceSelector},
 };
 
 impl<M: RefMetadata> Editor<'_, M> {
@@ -70,9 +70,9 @@ impl<M: RefMetadata> Editor<'_, M> {
     pub fn find_selectable_commit(
         &self,
         selector: impl ToCommitSelector,
-    ) -> Result<(Selector, but_core::CommitOwned)> {
+    ) -> Result<(CommitSelector, but_core::CommitOwned)> {
         let selector = selector.to_commit_selector(self)?;
-        let Some(id) = self.graph.commit_id(selector.id) else {
+        let Some(id) = self.graph.commit_id(selector.inner.id) else {
             bail!("BUG: Expected pick step from commit selector. This should never happen");
         };
         Ok((selector, self.find_commit(id)?))
@@ -82,24 +82,29 @@ impl<M: RefMetadata> Editor<'_, M> {
     pub fn find_reference_target(
         &self,
         selector: impl ToReferenceSelector,
-    ) -> Result<(Selector, but_core::CommitOwned)> {
+    ) -> Result<(CommitSelector, but_core::CommitOwned)> {
         let selector = selector.to_reference_selector(self)?;
 
         let first_parent =
-            crate::graph_rebase::positions::resolve_to_pick(&self.graph, selector.id)
+            crate::graph_rebase::positions::resolve_to_pick(&self.graph, selector.inner.id)
                 .context("Failed to find a parent for selected reference in the commit graph.")?;
 
         let Some(id) = self.graph.commit_id(first_parent) else {
             bail!("BUG: resolve_to_pick provided a non-pick return value");
         };
 
-        Ok((self.new_selector(first_parent), self.find_commit(id)?))
+        Ok((
+            CommitSelector {
+                inner: self.new_selector(first_parent),
+            },
+            self.find_commit(id)?,
+        ))
     }
 
     /// Writes a commit with correct signing to the in memory repository.
     ///
     /// This does not update the commit mappings; a rewrite is only recorded
-    /// once the commit is installed into the graph via [`Editor::replace`] or
+    /// once the commit is installed into the graph via [`Editor::replace_pick`] or
     /// a rebase.
     pub fn new_commit(
         &self,

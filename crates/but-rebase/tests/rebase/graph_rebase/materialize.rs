@@ -2,7 +2,7 @@
 use anyhow::{Context, Result};
 use but_graph::Workspace;
 use but_rebase::graph_rebase::{
-    Editor, Step,
+    Editor, Pick,
     selector::{SelectorSet, StepRange},
 };
 use but_testsupport::{
@@ -121,7 +121,7 @@ fn materialize_removes_dropped_commit_changes_from_worktree() -> Result<()> {
     // Drop the 'c' commit (HEAD)
     let c = repo.rev_parse_single("HEAD")?;
     let c_sel = editor.select_commit(c.detach())?;
-    editor.replace(c_sel, Step::None)?;
+    editor.drop_commit(c_sel)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -201,7 +201,7 @@ fn materialize_without_checkout_preserves_dropped_commit_changes_in_worktree() -
     // Drop the 'c' commit (HEAD)
     let c = repo.rev_parse_single("HEAD")?;
     let c_sel = editor.select_commit(c.detach())?;
-    editor.replace(c_sel, Step::None)?;
+    editor.drop_commit(c_sel)?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -259,7 +259,7 @@ fn both_methods_update_references_identically() -> Result<()> {
 
         let c = repo.rev_parse_single("HEAD")?;
         let c_sel = editor.select_commit(c.detach())?;
-        editor.replace(c_sel, Step::None)?;
+        editor.drop_commit(c_sel)?;
 
         let outcome = editor.rebase()?;
         let overlayed = graph_dag(&ws.rederive_with(
@@ -288,7 +288,7 @@ fn both_methods_update_references_identically() -> Result<()> {
 
         let c = repo.rev_parse_single("HEAD")?;
         let c_sel = editor.select_commit(c.detach())?;
-        editor.replace(c_sel, Step::None)?;
+        editor.drop_commit(c_sel)?;
 
         let outcome = editor.rebase()?;
         let overlayed = graph_dag(&ws.rederive_with(
@@ -342,7 +342,7 @@ fn materialize_repoints_head_when_checkout_reference_is_replaced() -> Result<()>
     let mut editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut *meta, &repo)?;
 
     let main_selector = editor.select_reference("refs/heads/main".try_into()?)?;
-    editor.replace(main_selector, Step::new_reference(replacement_ref.clone()))?;
+    editor.rename_reference(main_selector, replacement_ref.clone())?;
 
     let outcome = editor.rebase()?;
     let overlayed =
@@ -395,7 +395,7 @@ fn materialize_without_checkout_does_not_repoint_head_when_checkout_reference_is
     let mut editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut *meta, &repo)?;
 
     let main_selector = editor.select_reference("refs/heads/main".try_into()?)?;
-    editor.replace(main_selector, Step::new_reference(replacement_ref.clone()))?;
+    editor.rename_reference(main_selector, replacement_ref.clone())?;
 
     let outcome = editor.rebase()?;
     outcome.materialize_without_checkout()?;
@@ -448,7 +448,7 @@ fn materialize_keeps_immutable_refs_unchanged_while_updating_local_refs() -> Res
 
     let stack_tip = repo.rev_parse_single("stack-2")?.detach();
     let stack_tip_sel = editor.select_commit(stack_tip)?;
-    editor.replace(stack_tip_sel, Step::None)?;
+    editor.drop_commit(stack_tip_sel)?;
 
     let outcome = editor.rebase()?;
     outcome.materialize()?;
@@ -494,10 +494,7 @@ fn removing_an_immutable_ref_fails_and_disk_is_untouched() -> Result<()> {
 
     let main_sel = editor.select_reference(main_ref.as_ref())?;
     snapbox::assert_data_eq!(
-        editor
-            .replace(main_sel, Step::None)
-            .unwrap_err()
-            .to_string(),
+        editor.remove_reference(main_sel).unwrap_err().to_string(),
         snapbox::str![
             "reference refs/heads/main is immutable and cannot be moved, renamed, or deleted"
         ]
@@ -554,7 +551,7 @@ fn visible_attached_and_detached_worktrees_follow_a_rewritten_commit() -> Result
     replacement.message = "a rewritten".into();
     let replacement = repo.write_object(replacement.inner)?.detach();
     let old_middle_selector = editor.select_commit(old_middle)?;
-    editor.replace(old_middle_selector, Step::new_pick(replacement))?;
+    editor.replace_pick(old_middle_selector, Pick::new_pick(replacement))?;
     editor.rebase()?.materialize()?;
 
     let new_middle = repo.rev_parse_single("middle")?.detach();
@@ -624,7 +621,7 @@ fn references_checked_out_in_linked_worktrees_are_not_deleted() -> Result<()> {
     let mut editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut *meta, &repo)?;
     for refname in ["refs/heads/middle", "refs/heads/doomed"] {
         let selector = editor.select_reference(refname.try_into()?)?;
-        editor.replace(selector, Step::None)?;
+        editor.remove_reference(selector)?;
     }
     editor.rebase()?.materialize()?;
 
@@ -745,7 +742,7 @@ fn changes_consumed_from_a_linked_worktree_cancel_during_its_checkout() -> Resul
     .validated()?;
     let mut editor = Editor::for_workspace(&ws, &mut *meta, &repo)?;
     let middle_selector = editor.select_commit(middle)?;
-    editor.replace(middle_selector, Step::new_pick(amended))?;
+    editor.replace_pick(middle_selector, Pick::new_pick(amended))?;
     editor.set_worktree_merge_base_override(gix::bstr::BStr::new("wt"), consumed_tree)?;
     editor.rebase()?.materialize()?;
 
@@ -809,7 +806,7 @@ fn materialize_without_checkout_moves_detached_worktree_heads_only() -> Result<(
     replacement.message = "a rewritten".into();
     let replacement = repo.write_object(replacement.inner)?.detach();
     let selector = editor.select_commit(old_middle)?;
-    editor.replace(selector, Step::new_pick(replacement))?;
+    editor.replace_pick(selector, Pick::new_pick(replacement))?;
     editor.rebase()?.materialize_without_checkout()?;
 
     let new_middle = repo.rev_parse_single("middle")?.detach();
@@ -848,7 +845,7 @@ fn a_detached_worktree_that_moved_since_editor_creation_is_rejected() -> Result<
     replacement.message = "a rewritten".into();
     let replacement = repo.write_object(replacement.inner)?.detach();
     let selector = editor.select_commit(old_middle)?;
-    editor.replace(selector, Step::new_pick(replacement))?;
+    editor.replace_pick(selector, Pick::new_pick(replacement))?;
     let outcome = editor.rebase()?;
 
     // Someone checks the detached worktree out somewhere else in the meantime.

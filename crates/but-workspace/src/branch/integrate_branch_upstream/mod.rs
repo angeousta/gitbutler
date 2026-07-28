@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use but_core::{RefMetadata, commit::Headers};
 use but_error::bail_precondition;
 use but_rebase::graph_rebase::{
-    Editor, LookupStep, SuccessfulRebase, ToSelector,
+    Editor, Selector, SelectorKind, SuccessfulRebase, ToSelector,
     mutate::Reconnect,
     selector::{SelectorSet, StepRange},
 };
@@ -129,8 +129,8 @@ pub fn integrate_branch_with_steps<'meta, M: RefMetadata>(
     // At this point, we construct the commits for the squash steps in memory.
     let prepared_steps = prepare_integration_steps_for_editor(&editor, &integration.steps)?;
 
-    let delimiter_child = editor.select_reference(ref_name)?;
-    let delimiter_parent = match integration.first_local_not_integrated {
+    let delimiter_child: Selector = editor.select_reference(ref_name)?.into();
+    let delimiter_parent: Selector = match integration.first_local_not_integrated {
         Some(commit_id) => {
             let selector = find_local_commit_until_merge_base(
                 ref_name,
@@ -143,7 +143,7 @@ pub fn integrate_branch_with_steps<'meta, M: RefMetadata>(
                     "Integration plan is stale: the first local commit {commit_id} is no longer reachable from the selected branch. Refresh the integration plan and try again"
                 );
             };
-            selector
+            selector.into()
         }
         None => delimiter_child,
     };
@@ -168,9 +168,12 @@ pub fn integrate_branch_with_steps<'meta, M: RefMetadata>(
     let integration_commit_ids = integration_step_commit_ids(&integration.steps);
     let children_to_reconnect = children_to_reconnect
         .into_iter()
-        .filter(|(selector, _)| match editor.lookup_pick(*selector) {
-            Ok(commit_id) => !integration_commit_ids.contains(&commit_id),
-            Err(_) => true,
+        .filter(|(selector, _)| match editor.kind_of(*selector) {
+            SelectorKind::Commit(commit) => match editor.lookup_pick(commit) {
+                Ok(commit_id) => !integration_commit_ids.contains(&commit_id),
+                Err(_) => true,
+            },
+            _ => true,
         })
         .collect::<Vec<_>>();
     let parents_to_reconnect = selected_edges_from_set(
@@ -184,7 +187,7 @@ pub fn integrate_branch_with_steps<'meta, M: RefMetadata>(
         if selector == delimiter_child {
             editor
                 .select_commit(integration.merge_base)
-                .map(|merge_base| (merge_base, order))
+                .map(|merge_base| (merge_base.into(), order))
         } else {
             Ok((selector, order))
         }

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use but_core::RefMetadata;
 use but_graph::workspace::{Segment, SegmentStack};
 use but_rebase::graph_rebase::{
-    Editor, LookupStep, Selector, Step, ToSelector,
+    Editor, Pick, Selector, SelectorKind, ToSelector,
     mutate::Reconnect,
     selector::{SelectorSet, SomeSelectors, StepRange},
 };
@@ -41,13 +41,15 @@ pub fn get_disconnect_parameters<'meta, M: RefMetadata>(
     let subject_segment_ref_name = subject_segment
         .ref_name()
         .context("Subject segment doesn't have a ref name.")?;
-    let delimiter_child = editor
+    let delimiter_child: Selector = editor
         .select_reference(subject_segment_ref_name)
-        .context("Failed to find subject reference in graph.")?;
-    let delimiter_parent = match subject_segment.commits.last() {
+        .context("Failed to find subject reference in graph.")?
+        .into();
+    let delimiter_parent: Selector = match subject_segment.commits.last() {
         Some(bottom) => editor
             .select_commit(*bottom)
-            .context("Failed to find last commit in subject segment in graph.")?,
+            .context("Failed to find last commit in subject segment in graph.")?
+            .into(),
         None => {
             // Subject segment is empty, move only the reference
             delimiter_child
@@ -109,10 +111,11 @@ pub fn get_disconnect_parameters<'meta, M: RefMetadata>(
     // If branch stacked on top of the branch we want to move is empty, we only need to disconnect
     // the reference from it.
     // Otherwise, disconnect the last commit on the segment.
-    let child_selector = match child_segment.commits.last() {
+    let child_selector: Selector = match child_segment.commits.last() {
         Some(bottom) => editor
             .select_commit(*bottom)
-            .context("Failed to find last commit of child segment in graph."),
+            .context("Failed to find last commit of child segment in graph.")
+            .map(Selector::from),
         None => {
             // The segment on top of the subject segment is empty. Select the reference.
             let child_segment_ref_name = child_segment
@@ -121,6 +124,7 @@ pub fn get_disconnect_parameters<'meta, M: RefMetadata>(
             editor
                 .select_reference(child_segment_ref_name)
                 .context("Failed to find child segment reference in graph.")
+                .map(Selector::from)
         }
     }?;
     let selectors = SomeSelectors::new(vec![child_selector])?;
@@ -149,10 +153,10 @@ pub fn determine_parent_selector<'meta, M: RefMetadata>(
 
     let preferred = parents
         .iter()
-        .find(|(selector, _)| matches!(editor.lookup_step(*selector), Ok(Step::Pick(_))))
+        .find(|(selector, _)| matches!(editor.kind_of(*selector), SelectorKind::Commit(_)))
         .or_else(|| {
             parents.iter().find(|(selector, _)| {
-                matches!(editor.lookup_step(*selector), Ok(Step::Reference { .. }))
+                matches!(editor.kind_of(*selector), SelectorKind::Reference(_))
             })
         })
         .map(|(selector, _)| *selector);
@@ -314,9 +318,9 @@ pub(crate) fn connect_segment_to_edges<M: RefMetadata>(
 pub(crate) fn already_connected_parent_for_step<M: RefMetadata>(
     editor: &Editor<'_, M>,
     child: Selector,
-    step: &Step,
+    node: &ParentNode,
 ) -> Result<Option<Selector>> {
-    let Step::Pick(pick) = step else {
+    let ParentNode::Pick(pick) = node else {
         return Ok(None);
     };
 
@@ -327,7 +331,7 @@ pub(crate) fn already_connected_parent_for_step<M: RefMetadata>(
     let direct_parents = editor.direct_parents(child)?;
     Ok(direct_parents
         .into_iter()
-        .find_map(|(parent, _)| (parent == existing_pick).then_some(parent)))
+        .find_map(|(parent, _)| (parent == existing_pick.into()).then_some(parent)))
 }
 
 /// Connect `child` to `parent_step`, reusing an existing pick node when possible.
@@ -348,22 +352,30 @@ pub(crate) fn already_connected_parent_for_step<M: RefMetadata>(
 pub(crate) fn connect_parent_step<M: RefMetadata>(
     editor: &mut Editor<'_, M>,
     child: Selector,
-    parent_step: Step,
+    parent_node: ParentNode,
 ) -> Result<Selector> {
-    let parent = match parent_step {
-        Step::Pick(pick) => {
+    let parent: Selector = match parent_node {
+        ParentNode::Pick(pick) => {
             if let Some(existing_pick) = editor.try_select_commit(pick.id) {
-                existing_pick
+                existing_pick.into()
             } else {
-                editor.add_step(Step::Pick(pick))?
+                editor.add_pick(pick)?.into()
             }
         }
-        Step::Reference { ref refname, .. } => editor.select_reference(refname.as_ref())?,
-        Step::None => bail!("BUG: trying to connect to none"),
+        ParentNode::Reference(refname) => editor.select_reference(refname.as_ref())?.into(),
     };
 
     editor.insert_edge(child, parent, 0)?;
     Ok(parent)
+}
+
+/// A parent to lay down while rebuilding a chain: a commit pick — reused when the editor
+/// already holds it — or a reference already registered in the editor.
+pub(crate) enum ParentNode {
+    /// A commit pick, added to the graph when not already present.
+    Pick(Pick),
+    /// An existing reference, found by name.
+    Reference(gix::refs::FullName),
 }
 
 /// Find all parent-reachable nodes from and including the provided tip.

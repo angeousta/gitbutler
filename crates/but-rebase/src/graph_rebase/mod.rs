@@ -92,7 +92,7 @@ pub struct SuccessfulRebase<'meta, M: RefMetadata> {
 
 impl<'meta, M: RefMetadata> SuccessfulRebase<'meta, M> {
     /// Resolve `selector` to the identifiers of its commit pick including the change id.
-    pub fn lookup_commit(&self, selector: Selector) -> Result<CommitIdentifiers> {
+    pub fn lookup_commit(&self, selector: CommitSelector) -> Result<CommitIdentifiers> {
         let id = self.lookup_pick(selector)?;
         let commit = self.repo.find_commit(id)?;
         let commit = commit.decode()?;
@@ -253,45 +253,76 @@ impl<'meta, M: RefMetadata> MaterializeOutcome<'meta, M> {
     }
 }
 
-/// Provides lookup for different steps that a selector might point to.
-pub trait LookupStep {
-    /// Look up the step that a given selector corresponds to.
-    fn lookup_step(&self, selector: Selector) -> Result<Step>;
+/// Typed lookups over a graph of steps — one implementation shared by the editor and its
+/// rebase/materialize outcomes.
+fn lookup_pick_in(graph: &GraphEditor, selector: CommitSelector) -> Result<gix::ObjectId> {
+    match graph.step_view(selector.inner.id) {
+        Step::Pick(Pick { id, .. }) => Ok(id),
+        _ => bail!("The addressed commit was removed"),
+    }
+}
 
-    /// Look up the step for a given selector and assert it's a pick.
-    fn lookup_pick(&self, selector: Selector) -> Result<gix::ObjectId> {
-        match self.lookup_step(selector)? {
-            Step::Pick(Pick { id, .. }) => Ok(id),
-            _ => bail!("Expected selector to point to a pick"),
+fn pick_of_in(graph: &GraphEditor, selector: CommitSelector) -> Result<Pick> {
+    match graph.step_view(selector.inner.id) {
+        Step::Pick(pick) => Ok(pick),
+        _ => bail!("The addressed commit was removed"),
+    }
+}
+
+fn lookup_reference_in(graph: &GraphEditor, selector: RefSelector) -> Result<gix::refs::FullName> {
+    match graph.step_view(selector.inner.id) {
+        Step::Reference { refname, .. } => Ok(refname),
+        _ => bail!("The addressed reference was deleted"),
+    }
+}
+
+/// What `selector` currently addresses in `graph`.
+fn kind_of_in(graph: &GraphEditor, selector: Selector) -> SelectorKind {
+    match graph.step_view(selector.id) {
+        Step::Pick(_) => SelectorKind::Commit(CommitSelector { inner: selector }),
+        Step::Reference { .. } => SelectorKind::Reference(RefSelector { inner: selector }),
+        Step::None => SelectorKind::Removed,
+    }
+}
+
+impl<M: RefMetadata> Editor<'_, M> {
+    /// The raw step at `selector` — crate-internal: the public surface speaks
+    /// typed lookups and [`SelectorKind`] instead.
+    pub(crate) fn lookup_step(&self, selector: Selector) -> Result<Step> {
+        Ok(self.graph.step_view(selector.id))
+    }
+}
+
+macro_rules! typed_lookups {
+    ($ty:ident) => {
+        impl<M: RefMetadata> $ty<'_, M> {
+            /// The commit id the pick at `selector` holds; errors when it was removed.
+            pub fn lookup_pick(&self, selector: CommitSelector) -> Result<gix::ObjectId> {
+                lookup_pick_in(&self.graph, selector)
+            }
+
+            /// The full pick at `selector` — id and per-pick options; errors when removed.
+            pub fn pick_of(&self, selector: CommitSelector) -> Result<Pick> {
+                pick_of_in(&self.graph, selector)
+            }
+
+            /// The name of the reference at `selector`; errors when it was deleted.
+            pub fn lookup_reference(&self, selector: RefSelector) -> Result<gix::refs::FullName> {
+                lookup_reference_in(&self.graph, selector)
+            }
+
+            /// What `selector` currently addresses — for operations that genuinely branch
+            /// on an anchor's kind.
+            pub fn kind_of(&self, selector: Selector) -> SelectorKind {
+                kind_of_in(&self.graph, selector)
+            }
         }
-    }
-
-    /// Look up the step for a given selector and assert it's a reference.
-    fn lookup_reference(&self, selector: Selector) -> Result<gix::refs::FullName> {
-        match self.lookup_step(selector)? {
-            Step::Reference { refname, .. } => Ok(refname),
-            _ => bail!("Expected selector to point to a reference"),
-        }
-    }
+    };
 }
 
-impl<M: RefMetadata> LookupStep for Editor<'_, M> {
-    fn lookup_step(&self, selector: Selector) -> Result<Step> {
-        Ok(self.graph.step_view(selector.id))
-    }
-}
-
-impl<M: RefMetadata> LookupStep for SuccessfulRebase<'_, M> {
-    fn lookup_step(&self, selector: Selector) -> Result<Step> {
-        Ok(self.graph.step_view(selector.id))
-    }
-}
-
-impl<M: RefMetadata> LookupStep for MaterializeOutcome<'_, M> {
-    fn lookup_step(&self, selector: Selector) -> Result<Step> {
-        Ok(self.graph.step_view(selector.id))
-    }
-}
+typed_lookups!(Editor);
+typed_lookups!(SuccessfulRebase);
+typed_lookups!(MaterializeOutcome);
 
 /// Represents a commit to be cherry-picked in a rebase operation.
 #[derive(Debug, Clone, PartialEq)]
@@ -374,9 +405,10 @@ impl Pick {
     }
 }
 
-/// Describes what action the engine should take
+/// Describes what action the engine should take. Crate-internal storage-transfer shape:
+/// the public surface speaks [`Pick`]s, reference names, and typed selectors instead.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Step {
+pub(crate) enum Step {
     /// Cherry picks the given commit into the new location in the graph
     Pick(Pick),
     /// A reference command, routed into the ref table as positioned data — never a node.
@@ -400,25 +432,12 @@ pub enum Step {
 }
 
 impl Step {
-    /// Creates a pick with the expected defaults
-    pub fn new_pick(id: gix::ObjectId) -> Self {
-        Self::Pick(Pick::new_pick(id))
-    }
-
-    /// Creates a pick with the expected defaults, but is excluded from being
-    /// included from the [`RevisionHistory::commit_mappings()`] output. This is
-    /// often preferable if you are doing something like an
-    /// `insert_blank_commit` operation.
-    pub fn new_untracked_pick(id: gix::ObjectId) -> Self {
-        Self::Pick(Pick::new_untracked_pick(id))
-    }
-
     /// Creates a mutable reference step.
     ///
     /// References constructed by edit operations are mutable; immutable
     /// references only originate during [`Editor::create`], from non-`HEAD`-reachable
     /// territory or the remote-branch category.
-    pub fn new_reference(refname: gix::refs::FullName) -> Self {
+    pub(crate) fn new_reference(refname: gix::refs::FullName) -> Self {
         Self::Reference {
             refname,
             mutable: true,
@@ -430,6 +449,9 @@ pub(crate) use graph_editor::{EditorIndex, GraphEditor, PickIndex};
 
 /// Convert a structure to a selector for a particular editor.
 ///
+/// This is the ANCHOR conversion: operations that position work relative to a location —
+/// a commit or a reference alike — take `impl ToSelector`, so "move this commit onto
+/// branch X" and "move this commit above commit Y" stay one call each.
 pub trait ToSelector {
     /// Converts a given object into a selector. Calling `to_selector` on an
     /// object asserts that the receiver was a object that is selectable in the
@@ -437,52 +459,59 @@ pub trait ToSelector {
     fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector>;
 }
 
-/// Convert a type to a selector, and ensures that it is type commit.
+/// Convert a type to a commit selector. Operations that only make sense for a commit
+/// take `impl ToCommitSelector`, so handing them a reference is a compile error, not a
+/// runtime bail.
 pub trait ToCommitSelector {
-    /// Converts a given object into a selector. Calling `to_commit_selector` on
-    /// an object asserts that the receiver has a selectable pick step in the
-    /// graph.
-    fn to_commit_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector>;
+    /// Converts a given object into a commit selector, asserting that the
+    /// receiver has a selectable pick in the graph.
+    fn to_commit_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<CommitSelector>;
 }
 
-/// Convert a type to a selector, and ensures that it is type reference.
+/// Convert a type to a reference selector. Operations that only make sense for a
+/// reference take `impl ToReferenceSelector` — the reference-side twin of
+/// [`ToCommitSelector`].
 pub trait ToReferenceSelector {
-    /// Converts a given object into a selector. Calling `to_reference_selector` on
-    /// an object asserts that the receiver has a selectable reference step in
-    /// the graph.
-    fn to_reference_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector>;
+    /// Converts a given object into a reference selector, asserting that the
+    /// receiver has a selectable reference in the graph.
+    fn to_reference_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<RefSelector>;
 }
 
-/// Points to a step in the rebase editor.
+/// Points to an entry in the rebase editor — a commit or a reference, the caller not
+/// needing to know which. This is the ANCHOR type: what `insert`/`move` position against.
 ///
-/// Step indices are stable across mutation and rebase — a selector taken at
-/// any point remains valid for the lifetime of the editor. Deleted steps
-/// become tombstones ([`Step::None`]) rather than being removed, so a selector
-/// never dangles, though it may point at a tombstone.
+/// Selector indices are stable across mutation and rebase — a selector taken at
+/// any point remains valid for the lifetime of the editor. Deleted entries
+/// become tombstones rather than being removed, so a selector
+/// never dangles, though it may point at a removed entry.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct Selector {
     id: EditorIndex,
 }
 
-impl ToCommitSelector for Selector {
-    fn to_commit_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        let step = editor.graph.step_view(self.id);
-        if !matches!(step, Step::Pick(_)) {
-            bail!("Expected selector for {step:?} to refer to a commit");
-        }
+/// Points to a commit pick in the rebase editor — the typed form of [`Selector`],
+/// guaranteed at construction to address a commit. Widens into a [`Selector`] freely.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub struct CommitSelector {
+    pub(crate) inner: Selector,
+}
 
-        Ok(*self)
+/// Points to a reference in the rebase editor — the typed form of [`Selector`],
+/// guaranteed at construction to address a reference. Widens into a [`Selector`] freely.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub struct RefSelector {
+    pub(crate) inner: Selector,
+}
+
+impl From<CommitSelector> for Selector {
+    fn from(value: CommitSelector) -> Self {
+        value.inner
     }
 }
 
-impl ToReferenceSelector for Selector {
-    fn to_reference_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        if !editor.graph.is_reference(self.id) {
-            let step = editor.graph.step_view(self.id);
-            bail!("Expected selector for {step:?} to refer to a reference");
-        }
-
-        Ok(*self)
+impl From<RefSelector> for Selector {
+    fn from(value: RefSelector) -> Self {
+        value.inner
     }
 }
 
@@ -490,6 +519,42 @@ impl ToSelector for Selector {
     fn to_selector(&self, _: &Editor<impl RefMetadata>) -> Result<Selector> {
         Ok(*self)
     }
+}
+
+impl ToSelector for CommitSelector {
+    fn to_selector(&self, _: &Editor<impl RefMetadata>) -> Result<Selector> {
+        Ok(self.inner)
+    }
+}
+
+impl ToCommitSelector for CommitSelector {
+    fn to_commit_selector(&self, _: &Editor<impl RefMetadata>) -> Result<CommitSelector> {
+        Ok(*self)
+    }
+}
+
+impl ToSelector for RefSelector {
+    fn to_selector(&self, _: &Editor<impl RefMetadata>) -> Result<Selector> {
+        Ok(self.inner)
+    }
+}
+
+impl ToReferenceSelector for RefSelector {
+    fn to_reference_selector(&self, _: &Editor<impl RefMetadata>) -> Result<RefSelector> {
+        Ok(*self)
+    }
+}
+
+/// What a [`Selector`] currently addresses — how an anchor's kind is inspected when an
+/// operation genuinely branches on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectorKind {
+    /// A live commit pick.
+    Commit(CommitSelector),
+    /// A live reference.
+    Reference(RefSelector),
+    /// A removed entry (the selector outlived what it addressed).
+    Removed,
 }
 
 /// Represents places where `safe_checkout` should be called from

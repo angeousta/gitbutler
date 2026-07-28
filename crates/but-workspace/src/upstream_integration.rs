@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use but_core::{RefMetadata, branch::unique_canned_refname, ref_metadata::ProjectMeta};
 use but_graph::workspace::commit::is_managed_workspace_by_message;
 use but_rebase::graph_rebase::{
-    Editor, LookupStep, Pick, Selector, Step, SuccessfulRebase, ToSelector,
+    Editor, Pick, Selector, SelectorKind, SuccessfulRebase, ToReferenceSelector, ToSelector,
     mutate::{InsertSide, Reconnect},
     selector::{RelativeTo, SelectorSet, StepRange},
 };
@@ -320,9 +320,10 @@ pub fn integrate_upstream_with_hints<'meta, M: RefMetadata>(
             // cases, we should look to see if it has a relevant reference
             // parent.
             for head in &stack.heads {
-                let Step::Reference { refname, .. } = editor.lookup_step(*head)? else {
+                let SelectorKind::Reference(reference) = editor.kind_of(*head) else {
                     continue;
                 };
+                let refname = editor.lookup_reference(reference)?;
                 if refname.as_ref() == target_ref.ref_name.as_ref() {
                     continue;
                 }
@@ -344,7 +345,7 @@ pub fn integrate_upstream_with_hints<'meta, M: RefMetadata>(
                     {
                         continue;
                     }
-                    editor.replace(*selector, Step::None)?;
+                    remove_entry(&mut editor, *selector)?;
                 }
             }
         }
@@ -394,7 +395,7 @@ pub fn integrate_upstream_with_hints<'meta, M: RefMetadata>(
             ws_meta.remove_segment(ref_name.as_ref());
         }
         if should_delete_integrated_local_branch(ref_name.as_ref()) {
-            editor.replace(selector, Step::None)?;
+            remove_entry(&mut editor, selector)?;
         }
     }
 
@@ -408,7 +409,7 @@ pub fn integrate_upstream_with_hints<'meta, M: RefMetadata>(
         && !ws_meta.stacks.iter().any(|s| s.is_in_workspace())
     {
         let refname = unique_canned_refname(repo)?;
-        let selector = editor.add_step(Step::new_reference(refname.clone()))?;
+        let selector = editor.add_reference(refname.clone())?;
         preserve_pick_parents(&mut editor, target_ref_commit_selector)?;
         editor.insert_edge(selector, target_ref_commit_selector, 0)?;
         ws_meta.add_or_insert_new_stack_if_not_present(
@@ -454,20 +455,15 @@ pub fn integrate_upstream_with_hints<'meta, M: RefMetadata>(
                 .iter()
                 .next()
                 .context("BUG: Head should exist")?;
-            let head_step = editor.lookup_step(*head)?;
-
-            let insert_side = match head_step {
-                Step::Pick(_) | Step::None => InsertSide::Above,
-                Step::Reference { .. } => InsertSide::Below,
+            let insert_side = match editor.kind_of(*head) {
+                SelectorKind::Commit(_) | SelectorKind::Removed => InsertSide::Above,
+                SelectorKind::Reference(_) => InsertSide::Below,
             };
 
             let merge_commit =
                 editor.new_merge_commit(format!("Merge {} into merge", target_ref.ref_name))?;
-            let merge_commit = editor.insert(
-                *head,
-                Step::Pick(Pick::new_untracked_pick(merge_commit)),
-                insert_side,
-            )?;
+            let merge_commit =
+                editor.insert_pick(*head, Pick::new_untracked_pick(merge_commit), insert_side)?;
             editor.insert_edge(merge_commit, target_ref_selector, 1)?;
         } else {
             let mut edges_to_replace = HashSet::new();
@@ -491,7 +487,7 @@ pub fn integrate_upstream_with_hints<'meta, M: RefMetadata>(
                     continue;
                 };
                 if attrs.content_integrated || attrs.review_integrated {
-                    editor.replace(*node, Step::None)?;
+                    remove_entry(&mut editor, *node)?;
                 }
 
                 for (parent, _) in editor.direct_parents(*node)? {
@@ -561,7 +557,7 @@ fn collect_stacks<'meta, M: RefMetadata>(
             })
             .collect()
     } else {
-        let c = editor.select_commit(head_commit.id)?;
+        let c: Selector = editor.select_commit(head_commit.id)?.into();
         vec![Stack {
             to_merge: false,
             nodes: HashMap::from([(c, AnnotatedNode::new())]),
@@ -642,9 +638,8 @@ fn collect_stacks<'meta, M: RefMetadata>(
                 attrs.historically_integrated = true;
             }
 
-            let node = editor.lookup_step(*node)?;
-
-            if let Step::Pick(Pick { id, .. }) = node
+            if let SelectorKind::Commit(commit) = editor.kind_of(*node)
+                && let Ok(id) = editor.lookup_pick(commit)
                 && integration.matches_by_workspace_commit.contains_key(&id)
             {
                 attrs.content_integrated = true;
@@ -656,14 +651,13 @@ fn collect_stacks<'meta, M: RefMetadata>(
         let reference_nodes = stack
             .nodes
             .keys()
-            .filter_map(|n| {
-                editor
-                    .lookup_step(*n)
-                    .map(|step| match step {
-                        Step::Reference { refname, .. } => Some((*n, refname)),
-                        _ => None,
-                    })
-                    .transpose()
+            .filter_map(|n| match editor.kind_of(*n) {
+                SelectorKind::Reference(reference) => Some(
+                    editor
+                        .lookup_reference(reference)
+                        .map(|refname| (*n, refname)),
+                ),
+                _ => None,
             })
             .collect::<Result<HashMap<_, _>>>()?;
 
@@ -854,8 +848,8 @@ fn apply_review_integration_hints<M: RefMetadata>(
 ) -> Result<()> {
     let mut selectors_by_commit_id = HashMap::<gix::ObjectId, Selector>::new();
     for selector in stack.nodes.keys().copied() {
-        if let Step::Pick(Pick { id, .. }) = editor.lookup_step(selector)? {
-            selectors_by_commit_id.insert(id, selector);
+        if let SelectorKind::Commit(commit) = editor.kind_of(selector) {
+            selectors_by_commit_id.insert(editor.lookup_pick(commit)?, selector);
         }
     }
 
@@ -950,14 +944,9 @@ fn commit_ids<'meta, M: RefMetadata>(
 ) -> Result<Vec<gix::ObjectId>> {
     selectors
         .into_iter()
-        .filter_map(|s| {
-            editor
-                .lookup_step(s)
-                .map(|s| match s {
-                    Step::Pick(Pick { id, .. }) => Some(id),
-                    _ => None,
-                })
-                .transpose()
+        .filter_map(|s| match editor.kind_of(s) {
+            SelectorKind::Commit(commit) => Some(editor.lookup_pick(commit)),
+            _ => None,
         })
         .collect()
 }
@@ -966,16 +955,19 @@ fn selector_commit_id<M: RefMetadata>(
     editor: &Editor<'_, M>,
     selector: Selector,
 ) -> Result<Option<gix::ObjectId>> {
-    Ok(match editor.lookup_step(selector)? {
-        Step::Pick(Pick { id, .. }) => Some(id),
-        Step::Reference { refname, .. } => Some(
-            editor
-                .repo()
-                .find_reference(refname.as_ref())?
-                .id()
-                .detach(),
-        ),
-        Step::None => None,
+    Ok(match editor.kind_of(selector) {
+        SelectorKind::Commit(commit) => Some(editor.lookup_pick(commit)?),
+        SelectorKind::Reference(reference) => {
+            let refname = editor.lookup_reference(reference)?;
+            Some(
+                editor
+                    .repo()
+                    .find_reference(refname.as_ref())?
+                    .id()
+                    .detach(),
+            )
+        }
+        SelectorKind::Removed => None,
     })
 }
 
@@ -997,13 +989,10 @@ fn replace_direct_checkout_ref_with_fallback<M: RefMetadata>(
     head_ref_name: &gix::refs::FullNameRef,
     target_tip_selector: Selector,
 ) -> Result<(Selector, gix::refs::FullName)> {
-    let head_ref_selector = head_ref_name.to_selector(editor)?;
+    let head_ref_selector = head_ref_name.to_reference_selector(editor)?;
     let fallback_ref_name = unique_canned_refname(repo)?;
 
-    editor.replace(
-        head_ref_selector,
-        Step::new_reference(fallback_ref_name.clone()),
-    )?;
+    editor.rename_reference(head_ref_selector, fallback_ref_name.clone())?;
 
     editor.disconnect_range_from(
         StepRange {
@@ -1017,16 +1006,27 @@ fn replace_direct_checkout_ref_with_fallback<M: RefMetadata>(
     preserve_pick_parents(editor, target_tip_selector)?;
     editor.insert_edge(head_ref_selector, target_tip_selector, 0)?;
 
-    Ok((head_ref_selector, fallback_ref_name))
+    Ok((head_ref_selector.into(), fallback_ref_name))
+}
+
+/// Remove whatever `selector` addresses — a commit drops in place, a reference deletes
+/// with dependents healing past it; a removed entry is a no-op.
+fn remove_entry<M: RefMetadata>(editor: &mut Editor<'_, M>, selector: Selector) -> Result<()> {
+    match editor.kind_of(selector) {
+        SelectorKind::Commit(commit) => editor.drop_commit(commit),
+        SelectorKind::Reference(reference) => editor.remove_reference(reference),
+        SelectorKind::Removed => Ok(()),
+    }
 }
 
 fn preserve_pick_parents<M: RefMetadata>(
     editor: &mut Editor<'_, M>,
     selector: Selector,
 ) -> Result<()> {
-    let Step::Pick(mut pick) = editor.lookup_step(selector)? else {
+    let SelectorKind::Commit(commit_selector) = editor.kind_of(selector) else {
         bail!("Expected target tip selector to point to a pick");
     };
+    let mut pick = editor.pick_of(commit_selector)?;
     let commit = editor.find_commit(pick.id)?;
     // TODO: Teach but-rebase to treat immutable reference parents as object
     // anchors. Until then, preserve the target tip's original parents here so
@@ -1034,6 +1034,6 @@ fn preserve_pick_parents<M: RefMetadata>(
     // object instead of replaying merge-based target history into an equivalent
     // local rewrite.
     pick.preserved_parents = Some(commit.inner.parents.iter().copied().collect());
-    editor.replace(selector, Step::Pick(pick))?;
+    editor.replace_pick(commit_selector, pick)?;
     Ok(())
 }

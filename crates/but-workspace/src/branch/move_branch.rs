@@ -88,6 +88,7 @@ pub(super) mod function {
     use anyhow::bail;
     use but_graph::workspace::WorkspaceKind;
     use but_rebase::graph_rebase::Editor;
+    use but_rebase::graph_rebase::Selector;
     use but_rebase::graph_rebase::SuccessfulRebase;
     use gix::refs::FullNameRef;
 
@@ -477,19 +478,21 @@ pub(super) mod function {
                 if target_index < subject_index {
                     // The subject lifts above the crossed empties: they drop below its
                     // bottom-most commit, keeping their order.
-                    let mut anchor = editor.select_commit(
-                        subject_segment
-                            .commits
-                            .last()
-                            .copied()
-                            .context("BUG: non-empty subject has no commits")?,
-                    )?;
+                    let mut anchor: Selector = editor
+                        .select_commit(
+                            subject_segment
+                                .commits
+                                .last()
+                                .copied()
+                                .context("BUG: non-empty subject has no commits")?,
+                        )?
+                        .into();
                     for segment in crossed {
                         let empty_ref = segment
                             .ref_name()
                             .context("Empty segment doesn't have a ref")?;
                         editor.move_reference(empty_ref, anchor, InsertSide::Below)?;
-                        anchor = editor.select_reference(empty_ref)?;
+                        anchor = editor.select_reference(empty_ref)?.into();
                     }
                 } else {
                     // The subject drops below the crossed empties: they lift above its tip

@@ -3,7 +3,7 @@
 use anyhow::Result;
 use but_core::Commit;
 use but_graph::Workspace;
-use but_rebase::graph_rebase::{Editor, Step, testing::Testing as _};
+use but_rebase::graph_rebase::{Editor, Pick, testing::Testing as _};
 use gix::prelude::ObjectIdExt;
 
 use crate::utils::{fixture, fixture_writable, standard_options};
@@ -31,7 +31,7 @@ fn adding_a_step_returns_a_selector_that_can_be_connected_into_the_graph() -> Re
     commit.parents = vec![].into();
     let new_commit = repo.write_object(commit.inner)?.detach();
 
-    let new_selector = editor.add_step(Step::new_pick(new_commit))?;
+    let new_selector = editor.add_pick(Pick::new_pick(new_commit))?;
     editor.insert_edge(c_selector, new_selector, 1)?;
     editor.insert_edge(new_selector, a_selector, 0)?;
 

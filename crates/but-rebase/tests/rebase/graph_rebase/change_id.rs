@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use but_graph::Workspace;
-use but_rebase::graph_rebase::{Editor, LookupStep, Step, ToSelector};
+use but_rebase::graph_rebase::{Editor, ToCommitSelector};
 use gix::prelude::ObjectIdExt;
 use snapbox::prelude::*;
 
@@ -37,8 +37,8 @@ fn temporary_change_id_persisted() -> Result<()> {
 
     // An operation to cause the parent we care about to be rebased
     let mut editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut *meta, &repo)?;
-    let target_selector = target.to_selector(&editor)?;
-    editor.replace(target_parent, Step::None)?;
+    let target_selector = target.to_commit_selector(&editor)?;
+    editor.drop_commit(target_parent)?;
 
     let outcome = editor.rebase()?;
 
