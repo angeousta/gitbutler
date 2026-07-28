@@ -277,9 +277,9 @@ impl<'meta, M: RefMetadata> SuccessfulRebase<'meta, M> {
         self.repo.edit_references(ref_edits)?;
 
         Ok(MaterializeOutcome {
-            graph: self.graph,
-            history: self.history,
-            meta: self.meta,
+            graph: self.core.graph,
+            history: self.core.history,
+            meta: self.core.meta,
         })
     }
 }

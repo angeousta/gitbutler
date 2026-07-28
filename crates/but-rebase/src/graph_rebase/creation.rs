@@ -15,7 +15,7 @@ use but_core::{RefMetadata, commit::SignCommit, ref_metadata::ProjectMeta};
 
 use crate::graph_rebase::graph_editor::{EditorIndex, GroupCarry, PickIndex, RefGroup, RefIndex};
 use crate::graph_rebase::{
-    Checkout, Editor, GraphEditor, Pick, RevisionHistory, Selector, SuccessfulRebase,
+    Checkout, Editor, EditorCore, GraphEditor, Pick, RevisionHistory, Selector, SuccessfulRebase,
 };
 
 #[derive(Clone)]
@@ -111,13 +111,15 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
         let _span = tracing::debug_span!("Editor::create").entered();
         let (graph, references, checkouts) = build_graph_editor(commit_graph, options)?;
         Ok(Self {
-            graph,
-            initial_references: references,
-            checkouts,
-            repo: repo.clone().with_object_memory(),
-            history: RevisionHistory::new(),
-            project_meta: project_meta.clone(),
-            meta,
+            core: EditorCore {
+                graph,
+                initial_references: references,
+                checkouts,
+                repo: repo.clone().with_object_memory(),
+                history: RevisionHistory::new(),
+                project_meta: project_meta.clone(),
+                meta,
+            },
         })
     }
 }
@@ -481,14 +483,6 @@ impl<'meta, M: RefMetadata> SuccessfulRebase<'meta, M> {
     /// additional editor-based operations and need the editor graph plus
     /// in-memory repository to agree on ancestry.
     pub fn into_editor(self) -> Editor<'meta, M> {
-        Editor {
-            graph: self.graph,
-            initial_references: self.initial_references,
-            checkouts: self.checkouts,
-            repo: self.repo,
-            history: self.history,
-            project_meta: self.project_meta,
-            meta: self.meta,
-        }
+        Editor { core: self.core }
     }
 }

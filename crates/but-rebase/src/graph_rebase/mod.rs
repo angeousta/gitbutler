@@ -45,26 +45,47 @@ pub use workspace::{GraphWorkspace, Subgraph};
 /// Utilities for testing
 pub mod testing;
 
+/// Everything the editor carries through its lifecycle — mutated while editing, frozen
+/// by the rebase, consumed by materialization. [`Editor`] and [`SuccessfulRebase`] both
+/// deref to this, so the shared read surface (lookups, the repo, the graph) exists once.
+#[derive(Debug)]
+pub struct EditorCore<'meta, M: RefMetadata> {
+    /// The internal graph of steps
+    pub(crate) graph: GraphEditor,
+    /// Initial references, used to spot references that need deleting.
+    pub(crate) initial_references: Vec<gix::refs::FullName>,
+    /// Worktrees that we might need to perform `safe_checkout` on.
+    pub(crate) checkouts: Vec<Checkout>,
+    /// The in-memory repository that the rebase engine works with.
+    pub(crate) repo: gix::Repository,
+    /// Provides data about how the editor instance was transformed.
+    pub history: RevisionHistory,
+    /// The workspace target configuration the editor was created with.
+    pub(crate) project_meta: ProjectMeta,
+    /// A reference to the metadata that the editor was created for.
+    pub(crate) meta: &'meta mut M,
+}
+
 /// Used to manipulate a set of picks.
 #[derive(Debug)]
 pub struct Editor<'meta, M: RefMetadata> {
-    /// The internal graph of steps
-    graph: GraphEditor,
-    /// Initial references, used to spot references that need deleting.
-    initial_references: Vec<gix::refs::FullName>,
-    /// Worktrees that we might need to perform `safe_checkout` on.
-    checkouts: Vec<Checkout>,
-    /// The in-memory repository that the rebase engine works with.
-    repo: gix::Repository,
-    /// Provides data about how the editor instance was transformed.
-    history: RevisionHistory,
-    /// The workspace target configuration the editor was created with.
-    project_meta: ProjectMeta,
-    /// A reference to the metadata that the editor was created for.
-    meta: &'meta mut M,
+    pub(crate) core: EditorCore<'meta, M>,
 }
 
-impl<'meta, M: RefMetadata> Editor<'meta, M> {
+impl<'meta, M: RefMetadata> std::ops::Deref for Editor<'meta, M> {
+    type Target = EditorCore<'meta, M>;
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl<M: RefMetadata> std::ops::DerefMut for Editor<'_, M> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
+}
+
+impl<'meta, M: RefMetadata> EditorCore<'meta, M> {
     pub(crate) fn new_selector(&self, id: impl Into<EditorIndex>) -> Selector {
         let id = id.into();
         Selector { id }
@@ -74,20 +95,23 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
 /// Represents a successful rebase, and any valid, but potentially conflicting scenarios it had.
 #[derive(Debug)]
 pub struct SuccessfulRebase<'meta, M: RefMetadata> {
-    pub(crate) repo: gix::Repository,
-    pub(crate) initial_references: Vec<gix::refs::FullName>,
+    pub(crate) core: EditorCore<'meta, M>,
     /// Any reference edits that need to be committed as a result of the history
     /// rewrite
     pub(crate) ref_edits: Vec<RefEdit>,
-    /// The new commit graph
-    pub(crate) graph: GraphEditor,
-    pub(crate) checkouts: Vec<Checkout>,
-    /// Provides data about how the editor instance was transformed.
-    pub history: RevisionHistory,
-    /// The workspace target configuration the editor was created with.
-    project_meta: ProjectMeta,
-    /// A reference to the metadata that the editor was created for.
-    meta: &'meta mut M,
+}
+
+impl<'meta, M: RefMetadata> std::ops::Deref for SuccessfulRebase<'meta, M> {
+    type Target = EditorCore<'meta, M>;
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl<M: RefMetadata> std::ops::DerefMut for SuccessfulRebase<'_, M> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
 }
 
 impl<'meta, M: RefMetadata> SuccessfulRebase<'meta, M> {
@@ -121,7 +145,8 @@ impl<'meta, M: RefMetadata> SuccessfulRebase<'meta, M> {
     /// Use this to build post-rebase projections that need both, like a
     /// workspace preview computed from [`Self::rebase_overlay`].
     pub fn repo_and_meta_mut(&mut self) -> (&gix::Repository, &mut M) {
-        (&self.repo, self.meta)
+        let core = &mut self.core;
+        (&core.repo, core.meta)
     }
 
     /// Returns the ref-metadata the editor was created with.
@@ -253,8 +278,9 @@ impl<'meta, M: RefMetadata> MaterializeOutcome<'meta, M> {
     }
 }
 
-/// Typed lookups over a graph of steps — one implementation shared by the editor and its
-/// rebase/materialize outcomes.
+/// Typed lookups over a graph of steps — implemented once on [`EditorCore`] (reaching the
+/// editor and the rebase outcome through deref) and delegated to by the slimmer
+/// materialize outcome.
 fn lookup_pick_in(graph: &GraphEditor, selector: CommitSelector) -> Result<gix::ObjectId> {
     match graph.step_view(selector.inner.id) {
         Step::Pick(Pick { id, .. }) => Ok(id),
@@ -303,36 +329,51 @@ impl<M: RefMetadata> Editor<'_, M> {
     }
 }
 
-macro_rules! typed_lookups {
-    ($ty:ident) => {
-        impl<M: RefMetadata> $ty<'_, M> {
-            /// The commit id the pick at `selector` holds; errors when it was removed.
-            pub fn lookup_pick(&self, selector: CommitSelector) -> Result<gix::ObjectId> {
-                lookup_pick_in(&self.graph, selector)
-            }
+impl<M: RefMetadata> EditorCore<'_, M> {
+    /// The commit id the pick at `selector` holds; errors when it was removed.
+    pub fn lookup_pick(&self, selector: CommitSelector) -> Result<gix::ObjectId> {
+        lookup_pick_in(&self.graph, selector)
+    }
 
-            /// The full pick at `selector` — id and per-pick options; errors when removed.
-            pub fn pick_of(&self, selector: CommitSelector) -> Result<Pick> {
-                pick_of_in(&self.graph, selector)
-            }
+    /// The full pick at `selector` — id and per-pick options; errors when removed.
+    pub fn pick_of(&self, selector: CommitSelector) -> Result<Pick> {
+        pick_of_in(&self.graph, selector)
+    }
 
-            /// The name of the reference at `selector`; errors when it was deleted.
-            pub fn lookup_reference(&self, selector: RefSelector) -> Result<gix::refs::FullName> {
-                lookup_reference_in(&self.graph, selector)
-            }
+    /// The name of the reference at `selector`; errors when it was deleted.
+    pub fn lookup_reference(&self, selector: RefSelector) -> Result<gix::refs::FullName> {
+        lookup_reference_in(&self.graph, selector)
+    }
 
-            /// What `selector` currently addresses — for operations that genuinely branch
-            /// on an anchor's kind.
-            pub fn kind_of(&self, selector: Selector) -> SelectorKind {
-                kind_of_in(&self.graph, selector)
-            }
-        }
-    };
+    /// What `selector` currently addresses — for operations that genuinely branch
+    /// on an anchor's kind.
+    pub fn kind_of(&self, selector: Selector) -> SelectorKind {
+        kind_of_in(&self.graph, selector)
+    }
 }
 
-typed_lookups!(Editor);
-typed_lookups!(SuccessfulRebase);
-typed_lookups!(MaterializeOutcome);
+impl<M: RefMetadata> MaterializeOutcome<'_, M> {
+    /// The commit id the pick at `selector` holds; errors when it was removed.
+    pub fn lookup_pick(&self, selector: CommitSelector) -> Result<gix::ObjectId> {
+        lookup_pick_in(&self.graph, selector)
+    }
+
+    /// The full pick at `selector` — id and per-pick options; errors when removed.
+    pub fn pick_of(&self, selector: CommitSelector) -> Result<Pick> {
+        pick_of_in(&self.graph, selector)
+    }
+
+    /// The name of the reference at `selector`; errors when it was deleted.
+    pub fn lookup_reference(&self, selector: RefSelector) -> Result<gix::refs::FullName> {
+        lookup_reference_in(&self.graph, selector)
+    }
+
+    /// What `selector` currently addresses — for operations that genuinely branch
+    /// on an anchor's kind.
+    pub fn kind_of(&self, selector: Selector) -> SelectorKind {
+        kind_of_in(&self.graph, selector)
+    }
+}
 
 /// Represents a commit to be cherry-picked in a rebase operation.
 #[derive(Debug, Clone, PartialEq)]

@@ -15,7 +15,7 @@ use gix::refs::{
 
 use crate::graph_rebase::graph_editor::{PickIndex, WsParentSlot};
 use crate::graph_rebase::{
-    Editor, GraphEditor, Step, SuccessfulRebase,
+    Editor, EditorCore, GraphEditor, Step, SuccessfulRebase,
     cherry_pick::{CherryPickOutcome, cherry_pick, merge_base},
     util::collect_ordered_parents_with_slots,
 };
@@ -66,8 +66,16 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
     pub fn rebase(self) -> Result<SuccessfulRebase<'meta, M>> {
         crate::graph_rebase::positions::assert_positions_total(&self.graph)?;
 
-        let mut graph = self.graph;
-        let mut history = self.history;
+        let EditorCore {
+            graph,
+            initial_references,
+            checkouts,
+            repo,
+            history,
+            project_meta,
+            meta,
+        } = self.core;
+        let (mut graph, mut history) = (graph, history);
         let mut ref_edits = vec![];
         let mut unchanged_references = vec![];
 
@@ -112,8 +120,7 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
             // only when its parent slots are graph-backed — a preserved-parents pick carries
             // its onto-commits ready-made and is left alone.
             let is_managed_ws_pick = pick.preserved_parents.is_none()
-                && self
-                    .repo
+                && repo
                     .find_commit(pick.id)
                     .ok()
                     .and_then(|commit| {
@@ -147,7 +154,7 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
                 let mut drop: HashSet<usize> = (0..ontos.len())
                     .filter(|&pos| kind(pos) == WsParentSlot::Minted)
                     .collect();
-                drop.extend(contained_parents(&self.repo, &ontos, |pos| {
+                drop.extend(contained_parents(&repo, &ontos, |pos| {
                     kind(pos) == WsParentSlot::Faithful
                 })?);
                 // The merge's link to HISTORY is not a lane. Every lane can be empty — then none
@@ -171,7 +178,7 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
             }
 
             let outcome = cherry_pick(
-                &self.repo,
+                &repo,
                 pick.id,
                 &ontos,
                 pick.pick_mode,
@@ -233,7 +240,7 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
                 None => bail!("A reference's position does not resolve to a pick"),
             };
 
-            let expected = match self.repo.try_find_reference(&refname)? {
+            let expected = match repo.try_find_reference(&refname)? {
                 Some(reference) => match reference.target() {
                     gix::refs::TargetRef::Object(id) if id == to_reference => {
                         unchanged_references.push(refname);
@@ -261,7 +268,7 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
 
         // Find deleted references. `initial_references` only contains mutable
         // references, so immutable references are never considered for deletion.
-        for reference in self.initial_references.iter() {
+        for reference in initial_references.iter() {
             if !ref_edits
                 .iter()
                 .any(|e| e.name.as_ref() == reference.as_ref())
@@ -281,14 +288,16 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
         }
 
         Ok(SuccessfulRebase {
-            repo: self.repo,
-            initial_references: self.initial_references,
+            core: EditorCore {
+                graph,
+                initial_references,
+                checkouts,
+                repo,
+                history,
+                project_meta,
+                meta,
+            },
             ref_edits,
-            graph,
-            checkouts: self.checkouts,
-            history,
-            project_meta: self.project_meta,
-            meta: self.meta,
         })
     }
 }

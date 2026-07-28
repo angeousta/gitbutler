@@ -64,7 +64,7 @@ impl<M: RefMetadata> Editor<'_, M> {
     }
 
     /// Load the full commit the pick at `selector` currently holds from the editor's
-    /// repository — the payload-loading twin of [`Self::pick_of`](crate::graph_rebase::Editor::pick_of).
+    /// repository — the payload-loading twin of [`EditorCore::pick_of`](crate::graph_rebase::EditorCore::pick_of).
     pub fn commit_of(&self, selector: CommitSelector) -> Result<but_core::CommitOwned> {
         let Some(id) = self.graph.commit_id(selector.inner.id) else {
             bail!("The addressed commit was removed");
