@@ -17,7 +17,8 @@ pub fn reword<'meta, M: RefMetadata>(
     commit: CommitSelector,
     new_message: &BStr,
 ) -> Result<(SuccessfulRebase<'meta, M>, CommitSelector)> {
-    let (target_selector, mut commit) = editor.find_selectable_commit(commit)?;
+    let target_selector = commit;
+    let mut commit = editor.commit_of(target_selector)?;
 
     commit.message = new_message.to_owned();
     let new_id = editor.new_commit(commit, DateMode::CommitterUpdateAuthorKeep)?;

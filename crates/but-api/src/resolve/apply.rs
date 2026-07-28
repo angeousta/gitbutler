@@ -214,8 +214,8 @@ pub(crate) fn apply(
     let resolved_tree_id = tree_editor.write()?.detach();
 
     let mut editor = Editor::for_workspace(&ws, &mut meta, &repo)?;
-    let (target_selector, mut commit) =
-        editor.find_selectable_commit(editor.select_commit(request.commit_id)?)?;
+    let target_selector = editor.select_commit(request.commit_id)?;
+    let mut commit = editor.commit_of(target_selector)?;
     commit.tree = resolved_tree_id;
     commit.message = but_core::commit::strip_conflict_markers(commit.message.as_ref());
     if let Some(headers) = Headers::try_from_commit(&commit) {

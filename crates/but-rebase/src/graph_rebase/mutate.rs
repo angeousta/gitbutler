@@ -1165,8 +1165,61 @@ impl<M: RefMetadata> Editor<'_, M> {
         pick: Pick,
         side: InsertSide,
     ) -> Result<CommitSelector> {
-        self.insert(target, Step::Pick(pick), side)
-            .map(|inner| CommitSelector { inner })
+        let out = self.insert_pick_impl(target, pick, side);
+        self.verified(out)
+    }
+
+    fn insert_pick_impl(
+        &mut self,
+        target: impl Into<Anchor>,
+        pick: Pick,
+        side: InsertSide,
+    ) -> Result<CommitSelector> {
+        let target = self.resolve_anchor(target)?;
+        let target_positioned = self.graph.is_positioned(target.id);
+        let inner = match (side, target_positioned) {
+            (InsertSide::Above, false) => {
+                // Above a pick: the interposed entry slides under the pick's groups — its
+                // children rewire to the new entry with parent numbers preserved (so stored group
+                // edges stay valid) and every ref sitting on it moves up.
+                let new_idx = self.graph.add_node(Some(pick));
+                let target_node = node_entry(target.id)?;
+                self.graph.redirect_children(target_node, new_idx);
+                self.graph.push_parent(new_idx, target_node);
+                positions::reposition_refs(&mut self.graph, target_node, new_idx, false);
+                self.new_selector(new_idx)
+            }
+            (InsertSide::Above, true) => {
+                // A pick above a reference splits the group at that reference: members above
+                // move onto the new pick, the reference and members below are now entered
+                // through it.
+                let on = self
+                    .graph
+                    .positioned_on(target.id)
+                    .expect("checked positioned above");
+                self.interpose_pick_at_ref(target, on, pick, SplitBoundary::Above)?
+            }
+            (InsertSide::Below, false) => {
+                // Below a pick: the pick's whole parent array moves onto the new entry with
+                // parent numbers preserved, so groups carried by those edges follow the rename.
+                let target_node = node_entry(target.id)?;
+                let new_idx = self.graph.add_node(Some(pick));
+                self.graph.transplant_parents(target_node, new_idx);
+                self.graph.push_parent(target_node, new_idx);
+                self.new_selector(new_idx)
+            }
+            (InsertSide::Below, true) => {
+                // A pick below a reference splits the group there: the reference and members
+                // above re-point onto the new pick, members below are entered through it.
+                self.ensure_mutable_ref(target.id)?;
+                let on = self
+                    .graph
+                    .positioned_on(target.id)
+                    .expect("checked positioned above");
+                self.interpose_pick_at_ref(target, on, pick, SplitBoundary::At)?
+            }
+        };
+        Ok(CommitSelector { inner })
     }
 
     /// Insert a new mutable reference named `refname` relative to `target`, returning
@@ -1177,47 +1230,20 @@ impl<M: RefMetadata> Editor<'_, M> {
         refname: gix::refs::FullName,
         side: InsertSide,
     ) -> Result<RefSelector> {
-        self.insert(target, Step::new_reference(refname), side)
-            .map(|inner| RefSelector { inner })
-    }
-
-    /// Insert a new step relative to `target` (see [`InsertSide`] for how edges rewire),
-    /// returning a selector to it.
-    pub(crate) fn insert(
-        &mut self,
-        target: impl Into<Anchor>,
-        step: Step,
-        side: InsertSide,
-    ) -> Result<Selector> {
-        let out = self.insert_impl(target, step, side);
+        let out = self.insert_reference_impl(target, refname, side);
         self.verified(out)
     }
 
-    fn insert_impl(
+    fn insert_reference_impl(
         &mut self,
         target: impl Into<Anchor>,
-        step: Step,
+        refname: gix::refs::FullName,
         side: InsertSide,
-    ) -> Result<Selector> {
+    ) -> Result<RefSelector> {
         let target = self.resolve_anchor(target)?;
-        let inserting_reference = matches!(step, Step::Reference { .. });
         let target_positioned = self.graph.is_positioned(target.id);
-        match (side, target_positioned) {
-            (InsertSide::Above, false) if !inserting_reference => {
-                // Above a pick: the interposed entry slides under the pick's groups — its
-                // children rewire to the new entry with parent numbers preserved (so stored group
-                // edges stay valid) and every ref sitting on it moves up.
-                let Step::Pick(pick) = step else {
-                    bail!("BUG: this arm inserts picks only");
-                };
-                let new_idx = self.graph.add_node(Some(pick));
-                let target_node = node_entry(target.id)?;
-                self.graph.redirect_children(target_node, new_idx);
-                self.graph.push_parent(new_idx, target_node);
-                positions::reposition_refs(&mut self.graph, target_node, new_idx, false);
-
-                Ok(self.new_selector(new_idx))
-            }
+        let step = Step::new_reference(refname);
+        let inner = match (side, target_positioned) {
             (InsertSide::Above, false) => {
                 // A reference above a pick becomes the bottom of the pick's stack.
                 let new_idx = add_step_to_graph(&mut self.graph, step);
@@ -1226,17 +1252,7 @@ impl<M: RefMetadata> Editor<'_, M> {
                     ref_entry(new_idx)?,
                     StackPlace::Bottom(node_entry(target.id)?),
                 );
-                Ok(self.new_selector(new_idx))
-            }
-            (InsertSide::Above, true) if !inserting_reference => {
-                // A pick above a reference splits the group at that reference: members above
-                // move onto the new pick, the reference and members below are now entered
-                // through it.
-                let on = self
-                    .graph
-                    .positioned_on(target.id)
-                    .expect("checked positioned above");
-                self.interpose_pick_at_ref(target, on, step, SplitBoundary::Above)
+                self.new_selector(new_idx)
             }
             (InsertSide::Above, true) => {
                 // A reference above a reference joins its group one rank up.
@@ -1246,20 +1262,7 @@ impl<M: RefMetadata> Editor<'_, M> {
                     ref_entry(new_idx)?,
                     StackPlace::Above(ref_entry(target.id)?),
                 );
-                Ok(self.new_selector(new_idx))
-            }
-            (InsertSide::Below, false) if !inserting_reference => {
-                // Below a pick: the pick's whole parent array moves onto the new entry with
-                // parent numbers preserved, so groups carried by those edges follow the rename.
-                let Step::Pick(pick) = step else {
-                    bail!("BUG: this arm inserts picks only");
-                };
-                let target_node = node_entry(target.id)?;
-                let new_idx = self.graph.add_node(Some(pick));
-                self.graph.transplant_parents(target_node, new_idx);
-                self.graph.push_parent(target_node, new_idx);
-
-                Ok(self.new_selector(new_idx))
+                self.new_selector(new_idx)
             }
             (InsertSide::Below, false) => {
                 // A reference below a pick sits on top of the group the pick's first-parent
@@ -1277,17 +1280,7 @@ impl<M: RefMetadata> Editor<'_, M> {
                         },
                     );
                 }
-                Ok(self.new_selector(new_idx))
-            }
-            (InsertSide::Below, true) if !inserting_reference => {
-                // A pick below a reference splits the group there: the reference and members
-                // above re-point onto the new pick, members below are entered through it.
-                self.ensure_mutable_ref(target.id)?;
-                let on = self
-                    .graph
-                    .positioned_on(target.id)
-                    .expect("checked positioned above");
-                self.interpose_pick_at_ref(target, on, step, SplitBoundary::At)
+                self.new_selector(new_idx)
             }
             (InsertSide::Below, true) => {
                 // A reference below a reference takes its position; it and everything above
@@ -1298,9 +1291,10 @@ impl<M: RefMetadata> Editor<'_, M> {
                     ref_entry(new_idx)?,
                     StackPlace::Below(ref_entry(target.id)?),
                 );
-                Ok(self.new_selector(new_idx))
+                self.new_selector(new_idx)
             }
-        }
+        };
+        Ok(RefSelector { inner })
     }
 
     /// Bail when `entry` is an immutable reference (e.g. a remote-tracking ref):
@@ -1342,13 +1336,10 @@ impl<M: RefMetadata> Editor<'_, M> {
         &mut self,
         target: Selector,
         on: PickIndex,
-        step: Step,
+        new_pick: Pick,
         boundary: SplitBoundary,
     ) -> Result<Selector> {
         let pick = self.resolved_pick(on)?;
-        let Step::Pick(new_pick) = step else {
-            bail!("BUG: interposing inserts picks only");
-        };
         // Capture the target's entering edges BEFORE adding the new pick's edge, so the
         // fresh edge does not leak into `target_edges` (the redirect would then re-point
         // it onto the new pick itself, a self-loop).

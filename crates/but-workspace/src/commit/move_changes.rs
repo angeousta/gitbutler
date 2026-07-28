@@ -45,9 +45,10 @@ pub fn move_changes_between_commits<'meta, M: RefMetadata>(
     changes_to_move: impl IntoIterator<Item = DiffSpec>,
     context_lines: u32,
 ) -> Result<MoveChangesOutcome<'meta, M>> {
-    let (source_selector, source_commit) = editor.find_selectable_commit(source_commit)?;
+    let source_selector = source_commit;
+    let source_commit = editor.commit_of(source_selector)?;
     let (destination_selector, destination_commit) =
-        editor.find_selectable_commit(destination_commit)?;
+        (destination_commit, editor.commit_of(destination_commit)?);
 
     // Early return if source and destination are the same
     if source_commit.id == destination_commit.id {
@@ -92,7 +93,7 @@ pub fn move_changes_between_commits<'meta, M: RefMetadata>(
 
     // Rebase and get potentially rebased destination commit
     let mut editor = editor.rebase()?.into_editor();
-    let (_, rebased_destination_commit) = editor.find_selectable_commit(destination_selector)?;
+    let rebased_destination_commit = editor.commit_of(destination_selector)?;
     let destination_tree_id = {
         let rebased_destination_commit = rebased_destination_commit.clone().attach(editor.repo());
         if rebased_destination_commit.is_conflicted() {

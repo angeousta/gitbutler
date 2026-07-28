@@ -52,7 +52,8 @@ fn construct_new_squashed_commit<'meta, M: RefMetadata>(
     target_commit_id: CommitSelector,
     combined_message: Vec<u8>,
 ) -> Result<(Editor<'meta, M>, CommitSelector)> {
-    let (target_selector, target_commit) = editor.find_selectable_commit(target_commit_id)?;
+    let target_selector = target_commit_id;
+    let target_commit = editor.commit_of(target_selector)?;
     let target_parent_ids = parent_commit_ids(&editor, target_selector)?;
 
     let new_commit = editor.new_squashed_commit(
@@ -77,7 +78,7 @@ fn parent_commit_ids<M: RefMetadata>(
         .into_iter()
         .map(|(parent_selector, _)| match editor.kind_of(parent_selector) {
             SelectorKind::Commit(commit) => {
-                let (_, commit) = editor.find_selectable_commit(commit)?;
+                let commit = editor.commit_of(commit)?;
                 Ok(commit.id)
             }
             SelectorKind::Reference(reference) => {
@@ -140,8 +141,8 @@ pub fn squash_commits<'meta, M: RefMetadata>(
         bail!("Need at least 2 commits to squash")
     }
 
-    let (target_commit_selector, target_commit_obj) =
-        editor.find_selectable_commit(editor.select_commit(target_commit)?)?;
+    let target_commit_selector = editor.select_commit(target_commit)?;
+    let target_commit_obj = editor.commit_of(target_commit_selector)?;
 
     let mut subject_selectors = Vec::with_capacity(subjects.len());
     for subject_commit in subjects {
@@ -158,7 +159,7 @@ pub fn squash_commits<'meta, M: RefMetadata>(
     let subject_commit_ids = subject_selectors
         .iter()
         .map(|commit_selector| {
-            let (_, commit) = editor.find_selectable_commit(*commit_selector)?;
+            let commit = editor.commit_of(*commit_selector)?;
             Ok(commit.id)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -175,7 +176,7 @@ pub fn squash_commits<'meta, M: RefMetadata>(
     match how_to_combine_messages {
         MessageCombinationStrategy::KeepSubject => {
             for source_id in subject_selectors.iter().copied() {
-                let (_, source_commit) = editor.find_selectable_commit(source_id)?;
+                let source_commit = editor.commit_of(source_id)?;
                 push_message_with_spacing(&mut combined_message, source_commit.message.as_ref());
             }
         }
@@ -185,7 +186,7 @@ pub fn squash_commits<'meta, M: RefMetadata>(
         MessageCombinationStrategy::KeepBoth => {
             push_message_with_spacing(&mut combined_message, target_commit_obj.message.as_ref());
             for source_id in subject_selectors.iter().copied() {
-                let (_, source_commit) = editor.find_selectable_commit(source_id)?;
+                let source_commit = editor.commit_of(source_id)?;
                 push_message_with_spacing(&mut combined_message, source_commit.message.as_ref());
             }
         }

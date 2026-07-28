@@ -360,8 +360,8 @@ pub(crate) fn save_and_return_to_workspace(ctx: &Context, perm: &mut RepoExclusi
         &mut meta,
         repo,
     )?;
-    let (target_selector, _commit) =
-        editor.find_selectable_commit(editor.select_commit(edit_mode_metadata.commit_oid)?)?;
+    let target_selector = editor.select_commit(edit_mode_metadata.commit_oid)?;
+    let _commit = editor.commit_of(target_selector)?;
 
     let mut pick = Pick::new_pick(new_commit_oid);
     // Do not replace new_commit_oid's parents with the parents of

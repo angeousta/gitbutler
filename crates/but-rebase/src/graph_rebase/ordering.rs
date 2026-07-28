@@ -35,7 +35,8 @@ impl<M: RefMetadata> Editor<'_, M> {
         let mut selected = Vec::<SelectedCommit>::new();
         let mut seen_ids = HashSet::<gix::ObjectId>::new();
         for (input_order, selector_like) in selectors.into_iter().enumerate() {
-            let (selector, commit) = self.find_selectable_commit(selector_like)?;
+            let selector = selector_like;
+            let commit = self.commit_of(selector)?;
             if seen_ids.insert(commit.id) {
                 selected.push(SelectedCommit {
                     selector,

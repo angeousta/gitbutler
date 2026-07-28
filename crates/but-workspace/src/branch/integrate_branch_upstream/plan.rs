@@ -264,11 +264,7 @@ fn prepare_squash_step_for_editor<M: RefMetadata>(
         )?;
         ordered_selectors
             .iter()
-            .map(|selector| {
-                editor
-                    .find_selectable_commit(*selector)
-                    .map(|(_, commit)| commit.id)
-            })
+            .map(|selector| editor.commit_of(*selector).map(|commit| commit.id))
             .collect::<Result<Vec<_>>>()?
     } else {
         commit_ids.to_vec()

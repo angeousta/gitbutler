@@ -57,7 +57,8 @@ pub fn commit_amend<'meta, M: RefMetadata>(
     context_lines: u32,
     source: ChangeSource<'_>,
 ) -> Result<CommitAmendOutcome<'meta, M>> {
-    let (target_selector, target) = editor.find_selectable_commit(commit)?;
+    let target_selector = commit;
+    let target = editor.commit_of(target_selector)?;
 
     let target_id = target.id;
     if target.attach(editor.repo()).is_conflicted() {

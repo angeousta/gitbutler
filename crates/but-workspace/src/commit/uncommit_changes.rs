@@ -112,7 +112,7 @@ pub fn uncommit_changes_from_commits<'meta, M: RefMetadata>(
     for group in &groups {
         match editor
             .select_commit(group.commit_id)
-            .and_then(|sel| editor.find_selectable_commit(sel))
+            .and_then(|sel| editor.commit_of(sel).map(|commit| (sel, commit)))
         {
             Ok((_selector, commit)) => {
                 if commit.clone().attach(editor.repo()).is_conflicted() {
@@ -217,7 +217,8 @@ fn uncommit_changes_no_rebase_inner<M: RefMetadata>(
     changes: impl IntoIterator<Item = DiffSpec>,
     context_lines: u32,
 ) -> Result<CommitSelector> {
-    let (commit_selector, commit) = editor.find_selectable_commit(commit)?;
+    let commit_selector = commit;
+    let commit = editor.commit_of(commit_selector)?;
 
     if commit.clone().attach(editor.repo()).is_conflicted() {
         bail!("Cannot uncommit changes from a conflicted commit")

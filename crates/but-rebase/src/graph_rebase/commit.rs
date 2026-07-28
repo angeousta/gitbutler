@@ -63,18 +63,13 @@ impl<M: RefMetadata> Editor<'_, M> {
         but_core::Commit::from_id(id.attach(&self.repo)).map(|c| c.detach())
     }
 
-    /// Finds a commit that is selectable in the editor graph and is
-    /// found in the editor's repo.
-    ///
-    /// Returns the normalized selector and the found commit.
-    pub fn find_selectable_commit(
-        &self,
-        selector: CommitSelector,
-    ) -> Result<(CommitSelector, but_core::CommitOwned)> {
+    /// Load the full commit the pick at `selector` currently holds from the editor's
+    /// repository — the payload-loading twin of [`Self::pick_of`](crate::graph_rebase::Editor::pick_of).
+    pub fn commit_of(&self, selector: CommitSelector) -> Result<but_core::CommitOwned> {
         let Some(id) = self.graph.commit_id(selector.inner.id) else {
-            bail!("BUG: Expected pick step from commit selector. This should never happen");
+            bail!("The addressed commit was removed");
         };
-        Ok((selector, self.find_commit(id)?))
+        self.find_commit(id)
     }
 
     /// Finds the first pick parent of a reference
