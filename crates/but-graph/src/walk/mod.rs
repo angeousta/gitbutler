@@ -495,12 +495,8 @@ impl crate::CommitGraph {
                     );
                     m
                 };
-                let segment = branch_segment_from_name_and_meta(
-                    Some((ref_name, None)),
-                    &meta,
-                    None,
-                    &wt_by_branch,
-                )?;
+                let segment =
+                    resolve_ref_and_meta(Some((ref_name, None)), &meta, None, &wt_by_branch)?;
                 let branch_details = segment
                     .ref_info
                     .as_ref()

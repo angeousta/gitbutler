@@ -16,36 +16,36 @@ pub(crate) type RefsById = gix::hashtable::HashMap<gix::ObjectId, Vec<gix::refs:
 /// references on that object.
 /// Note that `ref_name` should only be set if you are sure that it is unambiguous, and otherwise won't interfere with
 /// the graph build or the workspace projection later.
-pub(crate) fn branch_segment_from_name_and_meta<T: RefMetadata>(
+pub(crate) fn resolve_ref_and_meta<T: RefMetadata>(
     ref_name: Option<(gix::refs::FullName, Option<SegmentMetadata>)>,
     meta: &OverlayMetadata<'_, T>,
     refs_by_id_lookup: Option<(&RefsById, gix::ObjectId)>,
     worktree_by_branch: &WorktreeByBranch,
-) -> anyhow::Result<SeedSegment> {
+) -> anyhow::Result<ResolvedSeed> {
     let commit_id = refs_by_id_lookup.map(|(_, id)| id);
     let (ref_name, metadata) =
         unambiguous_local_branch_and_segment_data(ref_name, meta, refs_by_id_lookup)?;
-    Ok(SeedSegment {
+    Ok(ResolvedSeed {
         metadata,
         ref_info: ref_name.map(|rn| crate::RefInfo::from_ref(rn, commit_id, worktree_by_branch)),
     })
 }
 
-/// The walk's per-prospective-segment carrier: the (disambiguated name, metadata)
-/// pair the traversal decides per seed and remote tip.
+/// A seed's resolved identity: the (disambiguated name, metadata) pair the traversal
+/// decides per initial seed, remote tip, and anonymous stand-in.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct SeedSegment {
+pub(crate) struct ResolvedSeed {
     pub ref_info: Option<crate::RefInfo>,
     pub metadata: Option<SegmentMetadata>,
 }
 
-impl SeedSegment {
-    /// The name this carrier resolved, if any.
+impl ResolvedSeed {
+    /// The name this seed resolved, if any.
     pub fn ref_name(&self) -> Option<&gix::refs::FullNameRef> {
         self.ref_info.as_ref().map(|ri| ri.ref_name.as_ref())
     }
 
-    /// The workspace metadata this carrier resolved, if it governs one.
+    /// The workspace metadata this seed resolved, if it governs one.
     pub fn workspace_metadata(&self) -> Option<&but_core::ref_metadata::Workspace> {
         match self.metadata.as_ref()? {
             SegmentMetadata::Workspace(md) => Some(md),

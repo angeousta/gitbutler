@@ -4,8 +4,8 @@
 //! [`Queue`], [`Limit`] and [`Goals`] pace the expansion.
 //!
 //! Seeding decisions (naming, metadata, workspace ownership) delegate to
-//! [`branch_segment_from_name_and_meta`] over throwaway [`SeedSegment`] carriers in a
-//! side table — the seed table — so the initial-queue sort and ownership shuffles run
+//! [`resolve_ref_and_meta`], which records each seed's resolved (ref, metadata) pair as a
+//! [`ResolvedSeed`] in a side table, so the initial-queue sort and ownership shuffles run
 //! one code path whether or not a graph exists yet.
 
 use gix::hashtable::HashMap;
@@ -13,12 +13,12 @@ use gix::hashtable::HashMap;
 use but_core::RefMetadata;
 use gix::reference::Category;
 
-use super::utils::SeedSegment;
+use super::utils::ResolvedSeed;
 use super::{
     InitialSeeds, Options, Seed, SeedRole,
     overlay::{OverlayMetadata, OverlayRepo},
     types::{Goals, Instruction, Limit, Queue, QueueItem},
-    utils::{RemoteQueueOutcome, WorktreeByBranch, branch_segment_from_name_and_meta, find},
+    utils::{RemoteQueueOutcome, WorktreeByBranch, find, resolve_ref_and_meta},
 };
 use crate::{Commit, CommitFlags};
 
@@ -117,16 +117,16 @@ struct Segs {
 }
 
 impl Segs {
-    fn add(&mut self, seg: &SeedSegment) -> usize {
+    fn add(&mut self, seg: &ResolvedSeed) -> usize {
         let ix = self.names.len();
         self.names.push(seg.ref_info.clone());
         self.commits.push(Vec::new());
         ix
     }
     /// Seed-table entries created since the last call become segments; `seed_seg` maps seed → seg.
-    fn sync_seeds(&mut self, seed_segments: &[SeedSegment], seed_seg: &mut Vec<usize>) {
-        while seed_seg.len() < seed_segments.len() {
-            let seg = self.add(&seed_segments[seed_seg.len()]);
+    fn sync_seeds(&mut self, resolved_seeds: &[ResolvedSeed], seed_seg: &mut Vec<usize>) {
+        while seed_seg.len() < resolved_seeds.len() {
+            let seg = self.add(&resolved_seeds[seed_seg.len()]);
             seed_seg.push(seg);
         }
     }
@@ -144,7 +144,7 @@ impl Segs {
         }
         self.commits.push(tail);
     }
-    /// The segment a queue item collects into — seed_segments into their seed segment, parents into the
+    /// The segment a queue item collects into — resolved_seeds into their seed segment, parents into the
     /// queuing commit's CURRENT segment (splits and swaps are picked up live: a split re-stamps
     /// `of`, so queued items need no rewrite).
     fn landing(&self, instr: &Instruction, seed_seg: &[usize]) -> Option<usize> {
@@ -241,7 +241,7 @@ pub(crate) fn traverse<T: RefMetadata>(
     let mut store = Store::default();
     let mut seen = gix::hashtable::HashSet::default();
     let mut next: Queue = Queue::new_with_limit(hard_limit);
-    let mut seed_segments: Vec<SeedSegment> = Vec::new();
+    let mut resolved_seeds: Vec<ResolvedSeed> = Vec::new();
     let mut segs = Segs::default();
     let mut seed_seg: Vec<usize> = Vec::new();
     // The seed holding the entrypoint role: the entrypoint seed when one is queued, else the first
@@ -254,7 +254,7 @@ pub(crate) fn traverse<T: RefMetadata>(
 
     queue_initial_seeds(
         &mut next,
-        &mut seed_segments,
+        &mut resolved_seeds,
         &mut ep_seed,
         &initial_seeds,
         entrypoint_id,
@@ -271,7 +271,7 @@ pub(crate) fn traverse<T: RefMetadata>(
     )?;
     prioritize_and_ensure_ws_ownership(
         &mut next,
-        &mut seed_segments,
+        &mut resolved_seeds,
         &mut ep_seed,
         (initial_seeds.workspace_seeds.clone(), repo, meta),
         &worktree_by_branch,
@@ -279,12 +279,18 @@ pub(crate) fn traverse<T: RefMetadata>(
 
     max_commits_recharge_location.sort();
     let mut points_of_interest_to_traverse_first = next.inner.len();
-    while let Some((info, mut propagated_flags, instr, mut limit)) = next.pop_front() {
+    while let Some(QueueItem {
+        info,
+        flags: mut propagated_flags,
+        instr,
+        mut limit,
+    }) = next.pop_front()
+    {
         points_of_interest_to_traverse_first =
             points_of_interest_to_traverse_first.saturating_sub(1);
 
         let id = info.id;
-        segs.sync_seeds(&seed_segments, &mut seed_seg);
+        segs.sync_seeds(&resolved_seeds, &mut seed_seg);
         if max_commits_recharge_location.binary_search(&id).is_ok() {
             limit.set_but_keep_goal(max_limit);
         }
@@ -338,7 +344,7 @@ pub(crate) fn traverse<T: RefMetadata>(
         } = try_queue_remote_tracking_branches(
             repo,
             &refs_at_commit_before_removal,
-            &mut seed_segments,
+            &mut resolved_seeds,
             &mut ep_seed,
             &next,
             RemoteResolution {
@@ -417,12 +423,12 @@ pub(crate) fn traverse<T: RefMetadata>(
     })
 }
 
-/// Queue the initial seeds, with segments replaced by throwaway seed records (created by
-/// the SAME `branch_segment_from_name_and_meta`).
+/// Queue the initial seeds, each resolved to its (ref, metadata) record by the same
+/// `resolve_ref_and_meta` that resolves mid-walk tips.
 #[allow(clippy::too_many_arguments)]
 fn queue_initial_seeds<T: RefMetadata>(
     next: &mut Queue,
-    seed_segments: &mut Vec<SeedSegment>,
+    resolved_seeds: &mut Vec<ResolvedSeed>,
     ep_seed: &mut Option<usize>,
     initial_seeds: &InitialSeeds,
     entrypoint: gix::ObjectId,
@@ -447,23 +453,23 @@ fn queue_initial_seeds<T: RefMetadata>(
 
     for seed in &initial_seeds.seeds {
         match &seed.role {
-            SeedRole::WorkspaceStackBranch { .. } if next.iter().any(|t| t.0.id == seed.id) => {
+            SeedRole::WorkspaceStackBranch { .. } if next.iter().any(|t| t.info.id == seed.id) => {
                 next.add_goal_to(seed.id, goals.flag_for(entrypoint).unwrap_or_default());
                 continue;
             }
             SeedRole::TargetRemote
                 if seed
                     .is_auxiliary_integrated_seed(&initial_seeds.auxiliary_integrated_seed_ids)
-                    && next.iter().any(|(info, _, _, _)| info.id == seed.id) =>
+                    && next.iter().any(|t| t.info.id == seed.id) =>
             {
                 continue;
             }
             _ => {}
         }
 
-        let segment = mint_seed_segment(seed, meta, refs_by_id, worktree_by_branch)?;
-        let seg = seed_segments.len();
-        seed_segments.push(segment);
+        let segment = resolve_seed(seed, meta, refs_by_id, worktree_by_branch)?;
+        let seg = resolved_seeds.len();
+        resolved_seeds.push(segment);
 
         if let SeedRole::TargetRemote = &seed.role {
             let pending = PendingSeed {
@@ -588,16 +594,16 @@ fn seed_item(
     limit: Limit,
     buf: &mut Vec<u8>,
 ) -> anyhow::Result<QueueItem> {
-    Ok((
-        find(cache, objects, id, buf)?,
+    Ok(QueueItem {
+        info: find(cache, objects, id, buf)?,
         flags,
-        Instruction {
+        instr: Instruction {
             queued_by: None,
             seed: Some(seed),
             new_segment: false,
         },
         limit,
-    ))
+    })
 }
 
 /// A target seed parked until it can queue: where it points, its seed-table index, and
@@ -690,15 +696,16 @@ impl PendingTargets<'_, '_> {
     }
 }
 
-/// Mint the seed's table record via the shared namer; a workspace stack branch whose
-/// desired name is REMOTE and resolved to nothing still records that remote name.
-fn mint_seed_segment<T: RefMetadata>(
+/// Resolve the seed's (ref, metadata) record via the shared namer; a workspace stack
+/// branch whose desired name is REMOTE and resolved to nothing still records that
+/// remote name.
+fn resolve_seed<T: RefMetadata>(
     seed: &Seed,
     meta: &OverlayMetadata<'_, T>,
     refs_by_id: &super::utils::RefsById,
     worktree_by_branch: &WorktreeByBranch,
-) -> anyhow::Result<SeedSegment> {
-    let mut segment = branch_segment_from_name_and_meta(
+) -> anyhow::Result<ResolvedSeed> {
+    let mut segment = resolve_ref_and_meta(
         seed.ref_name
             .clone()
             .map(|ref_name| (ref_name, seed.metadata.clone())),
@@ -724,21 +731,21 @@ fn mint_seed_segment<T: RefMetadata>(
 /// equals `swap_when_first_is_ws`; no-op with fewer than two items on the tip.
 fn swap_first_two_on_tip_if(
     next: &mut Queue,
-    seed_segments: &[SeedSegment],
+    resolved_seeds: &[ResolvedSeed],
     ws_tip: gix::ObjectId,
     swap_when_first_is_ws: bool,
 ) {
     let mut with_ws_tip = next
         .iter()
         .enumerate()
-        .filter_map(|(idx, (info, _, instr, _))| (info.id == ws_tip).then_some((idx, instr.seed)));
+        .filter_map(|(idx, item)| (item.info.id == ws_tip).then_some((idx, item.instr.seed)));
     let (Some(first), Some(second)) = (with_ws_tip.next(), with_ws_tip.next()) else {
         return;
     };
     drop(with_ws_tip);
     let first_is_ws = first
         .1
-        .is_some_and(|ix| seed_segments[ix].workspace_metadata().is_some());
+        .is_some_and(|ix| resolved_seeds[ix].workspace_metadata().is_some());
     if first_is_ws == swap_when_first_is_ws {
         next.inner.swap(first.0, second.0);
     }
@@ -748,7 +755,7 @@ fn swap_first_two_on_tip_if(
 /// sort and swap logic, run against the seed table.
 fn prioritize_and_ensure_ws_ownership<T: RefMetadata>(
     next: &mut Queue,
-    seed_segments: &mut Vec<SeedSegment>,
+    resolved_seeds: &mut Vec<ResolvedSeed>,
     ep_seed: &mut Option<usize>,
     (ws_tips, repo, meta): (
         Vec<gix::ObjectId>,
@@ -764,24 +771,22 @@ fn prioritize_and_ensure_ws_ownership<T: RefMetadata>(
         NonLocal,
     }
     {
-        let seed_segments = &*seed_segments;
-        next.inner
-            .make_contiguous()
-            .sort_by_key(|(_info, _flags, instr, _limit)| {
-                instr
-                    .seed
-                    .and_then(|ix| seed_segments[ix].ref_name())
-                    .map(|rn| match rn.category() {
-                        Some(Category::LocalBranch) => {
-                            if but_core::is_workspace_ref_name(rn) {
-                                Kind::Workspace
-                            } else {
-                                Kind::Local
-                            }
+        let resolved_seeds = &*resolved_seeds;
+        next.inner.make_contiguous().sort_by_key(|item| {
+            item.instr
+                .seed
+                .and_then(|ix| resolved_seeds[ix].ref_name())
+                .map(|rn| match rn.category() {
+                    Some(Category::LocalBranch) => {
+                        if but_core::is_workspace_ref_name(rn) {
+                            Kind::Workspace
+                        } else {
+                            Kind::Local
                         }
-                        _ => Kind::NonLocal,
-                    })
-            });
+                    }
+                    _ => Kind::NonLocal,
+                })
+        });
     }
 
     for ws_tip in ws_tips {
@@ -790,41 +795,43 @@ fn prioritize_and_ensure_ws_ownership<T: RefMetadata>(
         ) {
             // A non-workspace seed arriving first would own the managed commit — the
             // workspace seed must go second-to-first.
-            swap_first_two_on_tip_if(next, seed_segments, ws_tip, false);
+            swap_first_two_on_tip_if(next, resolved_seeds, ws_tip, false);
         } else if next
             .iter()
-            .filter(|(info, ..)| info.id == ws_tip)
+            .filter(|item| item.info.id == ws_tip)
             .take(2)
             .count()
             >= 2
         {
             // Unmanaged commit: the WORKSPACE seed must NOT own it — swap it back.
-            swap_first_two_on_tip_if(next, seed_segments, ws_tip, true);
+            swap_first_two_on_tip_if(next, resolved_seeds, ws_tip, true);
         } else {
             // Single tip on an unmanaged workspace commit with workspace metadata: an anonymous
             // stand-in owns the commit first (a duplicate front item; the real item then takes
             // the re-encounter path).
-            let (info, flags, _instr, limit) = next
+            let QueueItem {
+                info, flags, limit, ..
+            } = next
                 .iter()
-                .find(|t| t.0.id == ws_tip)
+                .find(|t| t.info.id == ws_tip)
                 .cloned()
                 .expect("each ws-tip has one entry on queue");
-            let anon = branch_segment_from_name_and_meta(None, meta, None, worktree_by_branch)?;
-            let seed = seed_segments.len();
-            seed_segments.push(anon);
+            let anon = resolve_ref_and_meta(None, meta, None, worktree_by_branch)?;
+            let seed = resolved_seeds.len();
+            resolved_seeds.push(anon);
             if ep_seed.is_none() {
                 *ep_seed = Some(seed);
             }
-            _ = next.push_front_exhausted((
+            _ = next.push_front_exhausted(QueueItem {
                 info,
                 flags,
-                Instruction {
+                instr: Instruction {
                     queued_by: None,
                     seed: Some(seed),
                     new_segment: false,
                 },
                 limit,
-            ));
+            });
         }
     }
     Ok(())
@@ -859,7 +866,7 @@ fn re_encounter(
         || (needs_leafs
             && next
                 .iter()
-                .any(|(_, _, _, tip_limit)| !tip_limit.goal_flags().contains(limit.goal_flags())))
+                .any(|item| !item.limit.goal_flags().contains(limit.goal_flags())))
     {
         store.propagate_flags_downward(new_flags, id, needs_leafs)
     } else {
@@ -876,12 +883,12 @@ fn re_encounter(
             .filter(|&s| !segs.has_outgoing(s, &store.parents_followed))
             .collect();
         let goal_flags = limit.goal_flags();
-        for (_, _, item_instr, item_limit) in next.iter_mut() {
+        for item in next.iter_mut() {
             if segs
-                .landing(item_instr, seed_seg)
+                .landing(&item.instr, seed_seg)
                 .is_some_and(|s| leaf_segs.contains(&s))
             {
-                *item_limit = item_limit.additional_goal(goal_flags);
+                item.limit = item.limit.additional_goal(goal_flags);
             }
         }
     }
@@ -889,10 +896,12 @@ fn re_encounter(
     let bottom_commit_goals = Limit::new(None)
         .additional_goal(store.flags(id))
         .goal_flags();
-    for queued_tip_limit in next
-        .iter_mut()
-        .filter_map(|(_, _, _, l)| l.goal_flags().intersects(bottom_commit_goals).then_some(l))
-    {
+    for queued_tip_limit in next.iter_mut().filter_map(|item| {
+        item.limit
+            .goal_flags()
+            .intersects(bottom_commit_goals)
+            .then_some(&mut item.limit)
+    }) {
         queued_tip_limit.adjust_limit_if_bigger(limit);
     }
 }
@@ -914,12 +923,7 @@ fn segment_for_commit<T: RefMetadata>(
     Ok(if let Some(ix) = instr.seed {
         seed_seg[ix]
     } else if instr.new_segment {
-        let seg = branch_segment_from_name_and_meta(
-            None,
-            meta,
-            Some((refs_by_id, id)),
-            worktree_by_branch,
-        )?;
+        let seg = resolve_ref_and_meta(None, meta, Some((refs_by_id, id)), worktree_by_branch)?;
         segs.add(&seg)
     } else {
         let src_seg = segs.of[&instr
@@ -929,8 +933,7 @@ fn segment_for_commit<T: RefMetadata>(
             super::utils::disambiguate_refs_by_branch_metadata_with_lookup((refs_by_id, id), meta);
         if !segs.commits[src_seg].is_empty() && (maybe_name.is_some() || info.parent_ids.len() >= 2)
         {
-            let seg =
-                branch_segment_from_name_and_meta(maybe_name, meta, None, worktree_by_branch)?;
+            let seg = resolve_ref_and_meta(maybe_name, meta, None, worktree_by_branch)?;
             segs.add(&seg)
         } else {
             src_seg
@@ -998,8 +1001,12 @@ fn queue_parents(
         let limit_per_parent = limit.per_parent(parent_ids.len());
         for pid in parent_ids.iter() {
             let info = find(commit_graph, objects, *pid, buf)?;
-            queue_is_exhausted =
-                next.push_back_even_if_exhausted((info, flags, instr, limit_per_parent));
+            queue_is_exhausted = next.push_back_even_if_exhausted(QueueItem {
+                info,
+                flags,
+                instr,
+                limit: limit_per_parent,
+            });
         }
     } else if !parent_ids.is_empty() {
         let instr = Instruction {
@@ -1008,7 +1015,12 @@ fn queue_parents(
             new_segment: false,
         };
         let info = find(commit_graph, objects, parent_ids[0], buf)?;
-        queue_is_exhausted |= next.push_back_exhausted((info, flags, instr, limit));
+        queue_is_exhausted |= next.push_back_exhausted(QueueItem {
+            info,
+            flags,
+            instr,
+            limit,
+        });
     }
     Ok(queue_is_exhausted)
 }
@@ -1031,9 +1043,9 @@ fn prune_integrated_tips(next: &mut Queue, ep_first_flags: Option<CommitFlags>) 
     if next.is_exhausted() {
         return;
     }
-    let all_integrated_and_done = next.iter().all(|(_id, flags, _instr, tip_limit)| {
-        flags.contains(CommitFlags::Integrated) && tip_limit.goal_reached()
-    });
+    let all_integrated_and_done = next
+        .iter()
+        .all(|item| item.flags.contains(CommitFlags::Integrated) && item.limit.goal_reached());
     if !all_integrated_and_done {
         return;
     }
@@ -1055,12 +1067,12 @@ struct RemoteResolution<'a> {
 }
 
 /// Queue the remote-tracking branches of newly seen local branches (lookup, goals, limits);
-/// the proxy segment becomes a seed record (its name is used for the double-queue check).
+/// each remote tip gets a seed record (its name is used for the double-queue check).
 #[allow(clippy::too_many_arguments)]
 fn try_queue_remote_tracking_branches<T: RefMetadata>(
     repo: &OverlayRepo<'_>,
     refs: &[gix::refs::FullName],
-    seed_segments: &mut Vec<SeedSegment>,
+    resolved_seeds: &mut Vec<ResolvedSeed>,
     ep_seed: &mut Option<usize>,
     next: &Queue,
     remotes: RemoteResolution<'_>,
@@ -1096,22 +1108,22 @@ fn try_queue_remote_tracking_branches<T: RefMetadata>(
             continue;
         };
         if next.iter().any(|t| {
-            t.0.id == remote_tip
-                && t.2
+            t.info.id == remote_tip
+                && t.instr
                     .seed
-                    .and_then(|ix| seed_segments[ix].ref_name())
+                    .and_then(|ix| resolved_seeds[ix].ref_name())
                     .is_some_and(|sn| sn == remote_tracking_branch.as_ref())
         }) {
             continue;
         }
-        let seg = branch_segment_from_name_and_meta(
+        let seg = resolve_ref_and_meta(
             Some((remote_tracking_branch.clone(), None)),
             meta,
             None,
             worktree_by_branch,
         )?;
-        let seed = seed_segments.len();
-        seed_segments.push(seg);
+        let seed = resolved_seeds.len();
+        resolved_seeds.push(seg);
         if ep_seed.is_none() {
             *ep_seed = Some(seed);
         }
@@ -1121,16 +1133,16 @@ fn try_queue_remote_tracking_branches<T: RefMetadata>(
         limit_flags |= self_flags;
         goal_flags |= remote_limit.goal_flags();
         let remote_tip_info = find(commit_graph, objects, remote_tip, buf)?;
-        queue.push((
-            remote_tip_info,
-            self_flags,
-            Instruction {
+        queue.push(QueueItem {
+            info: remote_tip_info,
+            flags: self_flags,
+            instr: Instruction {
                 queued_by: None,
                 seed: Some(seed),
                 new_segment: false,
             },
-            remote_limit,
-        ));
+            limit: remote_limit,
+        });
     }
     Ok(RemoteQueueOutcome {
         items_to_queue_later: queue,

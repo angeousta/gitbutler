@@ -83,7 +83,7 @@ impl Limit {
         // This is effectively only affecting the entrypoint tips, which isn't setup with a goal.
         // TODO(perf): could we remember that we are a tip and look for our specific counterpart by matching the goal?
         //             That way unrelated tips wouldn't cause us to keep traversing.
-        if self.goal_unset() && next.iter().any(|(_, _, _, limit)| !limit.goal_reached()) {
+        if self.goal_unset() && next.iter().any(|item| !item.limit.goal_reached()) {
             return false;
         }
         if self.inner.is_some_and(|l| l == 0) {
@@ -201,7 +201,7 @@ impl Queue {
         if !self.sorted {
             self.inner
                 .make_contiguous()
-                .sort_by(|a, b| a.0.gen_then_time.cmp(&b.0.gen_then_time));
+                .sort_by(|a, b| a.info.gen_then_time.cmp(&b.info.gen_then_time));
             self.sorted = true;
         }
     }
@@ -237,7 +237,7 @@ impl Queue {
     fn insert_sorted(&mut self, item: QueueItem) {
         let index = self
             .inner
-            .partition_point(|existing| existing.0.gen_then_time <= item.0.gen_then_time);
+            .partition_point(|existing| existing.info.gen_then_time <= item.info.gen_then_time);
         self.inner.insert(index, item);
     }
 
@@ -285,7 +285,7 @@ impl Queue {
         let limit = self
             .inner
             .iter_mut()
-            .find_map(|(info, _, _, limit)| (info.id == id).then_some(limit))
+            .find_map(|item| (item.info.id == id).then_some(&mut item.limit))
             .unwrap_or_else(|| panic!("BUG: {id} is queued"));
         *limit = limit.additional_goal(goal);
     }
@@ -345,8 +345,15 @@ pub struct Instruction {
     pub new_segment: bool,
 }
 
-/// One queued traversal step.
-pub type QueueItem = (super::utils::TraverseInfo, CommitFlags, Instruction, Limit);
+/// One queued traversal step: the commit to visit, the flags it propagates, how it was
+/// queued, and the budget it walks under.
+#[derive(Debug, Clone)]
+pub struct QueueItem {
+    pub info: super::utils::TraverseInfo,
+    pub flags: CommitFlags,
+    pub instr: Instruction,
+    pub limit: Limit,
+}
 
 #[cfg(test)]
 mod tests {
