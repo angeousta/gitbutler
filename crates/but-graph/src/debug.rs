@@ -261,7 +261,7 @@ impl crate::CommitGraph {
         // The stored layout speaks names throughout — groups, facts, head refs, and the
         // declared stack partition all feed re-derivations and must alias coherently.
         if let Some(layout) = self.layout.as_mut() {
-            for group in layout.groups.iter_mut().flat_map(|(_, groups)| groups) {
+            for group in layout.groups.groups_mut() {
                 for rn in &mut group.members {
                     anon.apply(rn)?;
                 }

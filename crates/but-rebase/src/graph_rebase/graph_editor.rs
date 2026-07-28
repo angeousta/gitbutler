@@ -221,14 +221,19 @@ pub(crate) struct GraphEditor {
     /// Each record's index by CURRENT name — names are unique across live and dead records
     /// (re-creating a deleted name resurrects its record), which is why the layout table
     /// can identify members by name alone.
+    ///
+    /// Resurrection is load-bearing, not an accident: a delete-then-recreate within one edit
+    /// session is the SAME reference to every name-keyed structure (layout membership, stale
+    /// selectors, the materialized ref edit), so the old record — position retained — must
+    /// come back rather than a second record competing for the name.
     by_name: HashMap<gix::refs::FullName, RefIndex>,
-    /// THE position store — the editor-space counterpart of the stored
-    /// [`RefLayout`](but_graph::ref_layout::RefLayout) it is ingested from: per STORED
-    /// (unresolved) key, the reference groups standing on it. A reference's position (its
-    /// `on`, its below, its rank, its entering edges) is all list structure here, read via
-    /// [`Self::positioned_on`], [`Self::below_of`], `positions::ref_depth` and
-    /// `positions::edges_through`.
-    layout: HashMap<PickIndex, Vec<RefGroup>>,
+    /// THE position store — the SAME [`but_graph::ref_layout::PositionTable`] the stored
+    /// [`RefLayout`](but_graph::ref_layout::RefLayout) uses, keyed by pick handles and
+    /// stable edge ids instead of commit ids: per STORED (unresolved) key, the reference
+    /// groups standing on it. A reference's position (its `on`, its below, its rank, its
+    /// entering edges) is all list structure there, read via [`Self::positioned_on`],
+    /// [`Self::below_of`], `positions::ref_depth` and `positions::edges_through`.
+    layout: but_graph::ref_layout::PositionTable<PickIndex, EdgeId>,
     /// The derived children index, parallel to the arena: `children[p]` holds every
     /// `(child, parent number)` edge naming node `p`, sorted. Maintained through
     /// [`Self::update_parents`] — the single seam every parent mutation flows through —
@@ -297,7 +302,7 @@ impl GraphEditor {
             settings,
             refs: Vec::new(),
             by_name: HashMap::new(),
-            layout: HashMap::new(),
+            layout: Default::default(),
             children,
             edge_ids,
             next_edge_id,
@@ -551,18 +556,7 @@ impl GraphEditor {
             );
             self.by_name.remove(&old_name);
             self.by_name.insert(refname.clone(), entry);
-            for groups in self.layout.values_mut() {
-                for group in groups.iter_mut() {
-                    for member in group.members.iter_mut() {
-                        if *member == old_name {
-                            *member = refname.clone();
-                        }
-                    }
-                    if group.attach.as_ref() == Some(&old_name) {
-                        group.attach = Some(refname.clone());
-                    }
-                }
-            }
+            self.layout.rename(old_name.as_ref(), &refname);
         }
         let record = &mut self.refs[entry.0];
         record.refname = refname;
@@ -587,14 +581,9 @@ impl GraphEditor {
     /// sits directly on its pick (or holds no position at all; see [`Self::is_positioned`]).
     pub(crate) fn below_of(&self, entry: impl Into<EditorIndex>) -> Option<RefIndex> {
         let entry = entry.into().as_ref()?;
-        let (key, g, i) = self.locate(entry)?;
-        let group = &self.layout[&key][g];
-        let below = if i > 0 {
-            Some(&group.members[i - 1])
-        } else {
-            group.attach.as_ref()
-        };
-        below.and_then(|name| self.by_name.get(name.as_ref()).copied())
+        self.layout
+            .below_of(self.name_of(entry).as_ref())
+            .and_then(|name| self.by_name.get(name.as_ref()).copied())
     }
 
     /// Whether the reference at `entry` holds a position — only unborn refs don't.
@@ -634,34 +623,8 @@ impl GraphEditor {
     /// key, attached to its old below, carry copied) — the retained position a deletion
     /// leaves behind.
     pub(crate) fn splice(&mut self, entry: RefIndex) {
-        let Some((key, g, i)) = self.locate(entry) else {
-            return;
-        };
         let name = self.name_of(entry).clone();
-        let groups = self.layout.get_mut(&key).expect("just located");
-        let below = if i > 0 {
-            Some(groups[g].members[i - 1].clone())
-        } else {
-            groups[g].attach.clone()
-        };
-        groups[g].members.remove(i);
-        let carry = groups[g].carry.clone();
-        if groups[g].members.is_empty() {
-            groups.remove(g);
-        }
-        for groups in self.layout.values_mut() {
-            for group in groups.iter_mut() {
-                if group.attach.as_ref() == Some(&name) {
-                    group.attach = below.clone();
-                }
-            }
-        }
-        self.layout.entry(key).or_default().push(RefGroup {
-            members: vec![name],
-            carry,
-            attach: below,
-        });
-        self.coalesce_groups(key);
+        self.layout.splice(name.as_ref());
     }
 
     /// Join `entry` into the group of `mate` — copying the mate's key, carry, and ambiguity —
@@ -672,10 +635,14 @@ impl GraphEditor {
         mate: RefIndex,
         below: Option<RefIndex>,
     ) {
-        let Some((key, g, _)) = self.locate(mate) else {
+        let Some((key, ..)) = self.locate(mate) else {
             return;
         };
-        let carry = self.layout[&key][g].carry.clone();
+        let carry = self
+            .layout
+            .carry_of(self.name_of(mate).as_ref())
+            .cloned()
+            .expect("just located");
         let ambiguous = self.refs[mate.0].ambiguous;
         let vacated = self.extract(entry);
         self.place(entry, key, carry, below, vacated);
@@ -730,8 +697,7 @@ impl GraphEditor {
     /// The carry of the group holding the reference at `entry`, if it holds a position.
     pub(crate) fn carry_of(&self, entry: impl Into<EditorIndex>) -> Option<&GroupCarry> {
         let entry = entry.into().as_ref()?;
-        let (key, g, _) = self.locate(entry)?;
-        Some(&self.layout[&key][g].carry)
+        self.layout.carry_of(self.name_of(entry).as_ref())
     }
 
     /// All positioned references — live AND dead — ascending by id.
@@ -757,16 +723,7 @@ impl GraphEditor {
     /// because R, the refs in a workspace, is human-scale. If a workspace ever grows into
     /// the hundreds of branches, this is the primitive to index.
     fn locate(&self, entry: RefIndex) -> Option<(PickIndex, usize, usize)> {
-        let name = self.name_of(entry);
-        self.layout.iter().find_map(|(&key, groups)| {
-            groups.iter().enumerate().find_map(|(g, group)| {
-                group
-                    .members
-                    .iter()
-                    .position(|m| m == name)
-                    .map(|i| (key, g, i))
-            })
-        })
+        self.layout.locate(self.name_of(entry).as_ref())
     }
 
     /// Classify a position's entering-edge intent against `on`'s CURRENT edges: empty is a
@@ -801,31 +758,8 @@ impl GraphEditor {
     /// wherever it goes next), and groups attached to `entry` stay attached. The caller
     /// re-places the entry immediately.
     fn extract(&mut self, entry: RefIndex) -> Option<gix::refs::FullName> {
-        let (key, g, i) = self.locate(entry)?;
         let name = self.name_of(entry).clone();
-        let groups = self.layout.get_mut(&key).expect("just located");
-        let vacated = if i > 0 {
-            Some(groups[g].members[i - 1].clone())
-        } else {
-            groups[g].attach.clone()
-        };
-        let above = groups[g].members.split_off(i + 1);
-        groups[g].members.pop();
-        if !above.is_empty() {
-            let carry = groups[g].carry.clone();
-            groups.push(RefGroup {
-                members: above,
-                carry,
-                attach: Some(name),
-            });
-        }
-        if groups[g].members.is_empty() {
-            groups.remove(g);
-        }
-        if groups.is_empty() {
-            self.layout.remove(&key);
-        }
-        vacated
+        self.layout.extract(name.as_ref())
     }
 
     /// Put the (extracted or fresh) `entry` into the table at `key` via the shared
@@ -841,23 +775,7 @@ impl GraphEditor {
         let carry = self.normalize_carry(key, carry);
         let name = self.name_of(entry).clone();
         let attach = attach.map(|b| self.name_of(b).clone());
-        // The entry may be sliding UNDER one of its own riders: a group still attached to
-        // it (extract leaves riders hanging on the moved entry) that contains the new
-        // below. Left alone the attach chain closes on itself; the rider takes the spot
-        // the entry vacated instead.
-        if let (Some(b), Some(groups)) = (attach.as_ref(), self.layout.get_mut(&key)) {
-            for group in groups.iter_mut() {
-                if group.attach.as_ref() == Some(&name) && group.members.contains(b) {
-                    group.attach = vacated.clone();
-                }
-            }
-        }
-        but_graph::ref_layout::place_in_groups(
-            self.layout.entry(key).or_default(),
-            name,
-            carry,
-            attach,
-        );
+        self.layout.place(name, key, carry, attach, vacated);
     }
 
     /// An `Edges` carry naming the key's ENTIRE live edge set re-states as `All` — the same
@@ -883,15 +801,9 @@ impl GraphEditor {
         }
     }
 
-    fn coalesce_groups(&mut self, key: PickIndex) {
-        if let Some(groups) = self.layout.get_mut(&key) {
-            but_graph::ref_layout::coalesce_groups(groups);
-        }
-    }
-
     /// The raw groups at `key`, for well-formedness failure reports.
-    pub(crate) fn groups_at_for_debug(&self, key: PickIndex) -> Option<&Vec<RefGroup>> {
-        self.layout.get(&key)
+    pub(crate) fn groups_at_for_debug(&self, key: PickIndex) -> Option<&[RefGroup]> {
+        self.layout.groups_at(key)
     }
 
     fn set_ambiguous(&mut self, entry: RefIndex, ambiguous: bool) {
@@ -912,7 +824,7 @@ impl GraphEditor {
         parent_number: usize,
     ) -> impl Iterator<Item = RefIndex> + '_ {
         self.layout
-            .get(&parent)
+            .groups_at(parent)
             .into_iter()
             .flatten()
             .filter(move |group| match &group.carry {
@@ -940,7 +852,7 @@ impl GraphEditor {
                 .all(|name| self.by_name.contains_key(name.as_ref())),
             "BUG: ingest must register every reference before copying groups"
         );
-        self.layout.entry(key).or_default().extend(groups);
+        self.layout.insert_groups(key, groups);
     }
 
     /// The ordered parents of `entry` — parent number position is the parent order; references
@@ -1084,22 +996,20 @@ impl GraphEditor {
     /// deliberate statement rewrite left (the drain-then-re-hang path); renumbering needs
     /// none, edge identity being stable.
     pub(crate) fn restate_edges(&mut self, restates: &[(EdgeId, EdgeId)]) {
-        for groups in self.layout.values_mut() {
-            for group in groups.iter_mut() {
-                let GroupCarry::Edges(edges) = &mut group.carry else {
-                    continue;
-                };
-                let mut changed = false;
-                for edge in edges.iter_mut() {
-                    if let Some((_, new)) = restates.iter().find(|(old, _)| old == edge) {
-                        *edge = *new;
-                        changed = true;
-                    }
+        for group in self.layout.groups_mut() {
+            let GroupCarry::Edges(edges) = &mut group.carry else {
+                continue;
+            };
+            let mut changed = false;
+            for edge in edges.iter_mut() {
+                if let Some((_, new)) = restates.iter().find(|(old, _)| old == edge) {
+                    *edge = *new;
+                    changed = true;
                 }
-                if changed {
-                    edges.sort_unstable();
-                    edges.dedup();
-                }
+            }
+            if changed {
+                edges.sort_unstable();
+                edges.dedup();
             }
         }
     }
@@ -1113,11 +1023,9 @@ impl GraphEditor {
 
     /// Drop every stated carry edge id `keep` rejects.
     fn retain_edges(&mut self, keep: impl Fn(&EdgeId) -> bool) {
-        for groups in self.layout.values_mut() {
-            for group in groups.iter_mut() {
-                if let GroupCarry::Edges(edges) = &mut group.carry {
-                    edges.retain(&keep);
-                }
+        for group in self.layout.groups_mut() {
+            if let GroupCarry::Edges(edges) = &mut group.carry {
+                edges.retain(&keep);
             }
         }
     }

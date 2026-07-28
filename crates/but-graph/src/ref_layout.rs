@@ -214,6 +214,248 @@ pub struct AmendedWsParents {
     pub parents: Vec<gix::ObjectId>,
 }
 
+/// The insertion-ordered position store: per key, the ordered reference groups standing
+/// on it. ONE implementation of the name-keyed table on both sides of the display↔rebase
+/// boundary: the builder authors it over commit ids and [`StoredEdge`]s, and the rebase
+/// editor mutates the very same structure over its pick handles and stable edge ids — so
+/// placement, extraction, and splice rules cannot drift between the sides. Rows keep
+/// insertion order (the builder's first-namer order, the editor's ingest order), a row
+/// vanishes with its last group, and equality is order-sensitive like the rest of the
+/// layout record.
+///
+/// Members are identified BY NAME — one name, one reference, is the table's contract.
+/// Lookup is a linear scan by design: R, the refs in a workspace, is human-scale, and
+/// the callers that loop it document their own tripwires.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct PositionTable<K, E> {
+    rows: Vec<(K, Vec<RefGroup<E>>)>,
+}
+
+impl<K, E> Default for PositionTable<K, E> {
+    fn default() -> Self {
+        Self { rows: Vec::new() }
+    }
+}
+
+impl<K: Copy + PartialEq, E: PartialEq + Clone> PositionTable<K, E> {
+    /// The rows in insertion order.
+    pub fn rows(&self) -> impl Iterator<Item = (K, &[RefGroup<E>])> {
+        self.rows.iter().map(|(k, groups)| (*k, groups.as_slice()))
+    }
+
+    /// Every group, mutably — for whole-table rewrites (carry re-statements, the debug
+    /// anonymizer). Structure stays the caller's responsibility.
+    pub fn groups_mut(&mut self) -> impl Iterator<Item = &mut RefGroup<E>> {
+        self.rows
+            .iter_mut()
+            .flat_map(|(_, groups)| groups.iter_mut())
+    }
+
+    /// The groups standing on `key`, if any reference does.
+    pub fn groups_at(&self, key: K) -> Option<&[RefGroup<E>]> {
+        self.rows
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, groups)| groups.as_slice())
+    }
+
+    /// Author `name` at `key`: find-or-append the row, then run THE placement algorithm
+    /// ([`place_in_groups`]). The builder's door; each name is authored at most once.
+    pub fn author(
+        &mut self,
+        key: K,
+        name: gix::refs::FullName,
+        carry: GroupCarry<E>,
+        attach: Option<gix::refs::FullName>,
+    ) {
+        place_in_groups(self.row_mut(key), name, carry, attach);
+    }
+
+    /// Where `name` sits: `(key, group index, member index)`.
+    pub fn locate(&self, name: &gix::refs::FullNameRef) -> Option<(K, usize, usize)> {
+        self.rows.iter().find_map(|(key, groups)| {
+            groups.iter().enumerate().find_map(|(g, group)| {
+                group
+                    .members
+                    .iter()
+                    .position(|m| m.as_ref() == name)
+                    .map(|i| (*key, g, i))
+            })
+        })
+    }
+
+    /// The key `name` stands on — `None` for unpositioned (unborn) names.
+    pub fn positioned_on(&self, name: &gix::refs::FullNameRef) -> Option<K> {
+        self.locate(name).map(|(key, ..)| key)
+    }
+
+    /// The name directly underneath `name` in its group's physical stack — the previous
+    /// member, or the group's attach for a bottom member; `None` when it sits directly on
+    /// its key (or holds no position at all).
+    pub fn below_of(&self, name: &gix::refs::FullNameRef) -> Option<&gix::refs::FullName> {
+        let (key, g, i) = self.locate(name)?;
+        let group = &self.groups_at(key)?[g];
+        if i > 0 {
+            Some(&group.members[i - 1])
+        } else {
+            group.attach.as_ref()
+        }
+    }
+
+    /// The carry of the group holding `name`, if it holds a position.
+    pub fn carry_of(&self, name: &gix::refs::FullNameRef) -> Option<&GroupCarry<E>> {
+        let (key, g, _) = self.locate(name)?;
+        Some(&self.groups_at(key)?[g].carry)
+    }
+
+    /// Every positioned name with the key it stands on, in group order (per key
+    /// bottom→top). One entry per name — the name-keyed contract.
+    pub fn placements(&self) -> impl Iterator<Item = (&gix::refs::FullName, K)> {
+        self.rows.iter().flat_map(|(key, groups)| {
+            groups
+                .iter()
+                .flat_map(move |group| group.members.iter().map(move |name| (name, *key)))
+        })
+    }
+
+    /// Take `name` out of the table, its dependents RIDING: members stacked above it in
+    /// its group split off as their own group attached to `name` (they keep sitting on it,
+    /// wherever it goes next), and groups attached to `name` stay attached. Returns the
+    /// name it vacated — what sat directly below — for the caller to re-place against;
+    /// `None` also when `name` held no position.
+    pub fn extract(&mut self, name: &gix::refs::FullNameRef) -> Option<gix::refs::FullName> {
+        let (key, g, i) = self.locate(name)?;
+        let name = name.to_owned();
+        let row = self
+            .rows
+            .iter()
+            .position(|(k, _)| *k == key)
+            .expect("just located");
+        let groups = &mut self.rows[row].1;
+        let vacated = if i > 0 {
+            Some(groups[g].members[i - 1].clone())
+        } else {
+            groups[g].attach.clone()
+        };
+        let above = groups[g].members.split_off(i + 1);
+        groups[g].members.pop();
+        if !above.is_empty() {
+            let carry = groups[g].carry.clone();
+            groups.push(RefGroup {
+                members: above,
+                carry,
+                attach: Some(name),
+            });
+        }
+        if groups[g].members.is_empty() {
+            groups.remove(g);
+        }
+        if groups.is_empty() {
+            self.rows.remove(row);
+        }
+        vacated
+    }
+
+    /// Splice `name` out of its stack while staying at its key: dependents heal past it
+    /// (members above close the gap, attached groups re-hang onto what it vacated), and
+    /// the name lands back as its own group — same carry — on what it sat on.
+    pub fn splice(&mut self, name: &gix::refs::FullNameRef) {
+        let Some((key, g, i)) = self.locate(name) else {
+            return;
+        };
+        let name = name.to_owned();
+        let row = self
+            .rows
+            .iter()
+            .position(|(k, _)| *k == key)
+            .expect("just located");
+        let groups = &mut self.rows[row].1;
+        let below = if i > 0 {
+            Some(groups[g].members[i - 1].clone())
+        } else {
+            groups[g].attach.clone()
+        };
+        groups[g].members.remove(i);
+        let carry = groups[g].carry.clone();
+        if groups[g].members.is_empty() {
+            groups.remove(g);
+        }
+        for group in self.groups_mut() {
+            if group.attach.as_ref() == Some(&name) {
+                group.attach = below.clone();
+            }
+        }
+        self.row_mut(key).push(RefGroup {
+            members: vec![name],
+            carry,
+            attach: below,
+        });
+        self.coalesce(key);
+    }
+
+    /// Put the (extracted or fresh) `name` into the table at `key` via [`place_in_groups`].
+    /// `vacated` is what [`Self::extract`] returned: when the name slides UNDER one of its
+    /// own riders — a group still attached to it that contains the new `attach` — that
+    /// rider takes the vacated spot instead, or the attach chain would close on itself.
+    pub fn place(
+        &mut self,
+        name: gix::refs::FullName,
+        key: K,
+        carry: GroupCarry<E>,
+        attach: Option<gix::refs::FullName>,
+        vacated: Option<gix::refs::FullName>,
+    ) {
+        if let (Some(b), Some(row)) = (
+            attach.as_ref(),
+            self.rows.iter_mut().find(|(k, _)| *k == key),
+        ) {
+            for group in row.1.iter_mut() {
+                if group.attach.as_ref() == Some(&name) && group.members.contains(b) {
+                    group.attach = vacated.clone();
+                }
+            }
+        }
+        place_in_groups(self.row_mut(key), name, carry, attach);
+    }
+
+    /// Re-run group coalescing at `key` (see [`coalesce_groups`]).
+    pub fn coalesce(&mut self, key: K) {
+        if let Some(row) = self.rows.iter_mut().find(|(k, _)| *k == key) {
+            coalesce_groups(&mut row.1);
+        }
+    }
+
+    /// Adopt `groups` wholesale as `key`'s reference groups — ingest's id-mapped copy.
+    pub fn insert_groups(&mut self, key: K, groups: Vec<RefGroup<E>>) {
+        self.row_mut(key).extend(groups);
+    }
+
+    /// Rename `old` to `new` everywhere it appears — members and attaches.
+    pub fn rename(&mut self, old: &gix::refs::FullNameRef, new: &gix::refs::FullName) {
+        for group in self.groups_mut() {
+            for member in group.members.iter_mut() {
+                if member.as_ref() == old {
+                    *member = new.clone();
+                }
+            }
+            if group.attach.as_ref().is_some_and(|a| a.as_ref() == old) {
+                group.attach = Some(new.clone());
+            }
+        }
+    }
+
+    fn row_mut(&mut self, key: K) -> &mut Vec<RefGroup<E>> {
+        let at = match self.rows.iter().position(|(k, _)| *k == key) {
+            Some(at) => at,
+            None => {
+                self.rows.push((key, Vec::new()));
+                self.rows.len() - 1
+            }
+        };
+        &mut self.rows[at].1
+    }
+}
+
 /// The ref layout: the stored reference groups per commit plus per-reference facts and the
 /// workspace anchors. Everything here is something the build DECIDED; nothing is a value
 /// you could recompute from the other fields — those are answered by the queries
@@ -227,7 +469,7 @@ pub struct RefLayout {
     /// THE stored structure: per commit, the ordered reference groups standing on it —
     /// the exact shape the rebase editor stores over its own handles. Commits appear in
     /// first-namer order (the order their first ref holds in [`Self::facts`]).
-    pub groups: Vec<(gix::ObjectId, Vec<RefGroup<StoredEdge>>)>,
+    pub groups: PositionTable<gix::ObjectId, StoredEdge>,
     /// Per-reference facts, in reference-table order — the order fixes the editor's
     /// reference table (and with it render sibling order). Unborn refs (no position) are
     /// here too, absent from [`Self::groups`].
@@ -320,7 +562,7 @@ impl RefLayout {
         //
         // One name = one reference is the name-keyed contract; the builder authors each
         // name at most once.
-        let mut groups: Vec<(gix::ObjectId, Vec<RefGroup<StoredEdge>>)> = Vec::new();
+        let mut groups: PositionTable<gix::ObjectId, StoredEdge> = PositionTable::default();
         let mut grouped = std::collections::HashSet::new();
         for part in &parts {
             let (name, placement) = (&part.name, &part.placement);
@@ -344,14 +586,7 @@ impl RefLayout {
                 GroupCarry::Edges(entering.clone())
             };
             let attach = below.clone();
-            let at = match groups.iter().position(|(id, _)| id == on) {
-                Some(at) => at,
-                None => {
-                    groups.push((*on, Vec::new()));
-                    groups.len() - 1
-                }
-            };
-            place_in_groups(&mut groups[at].1, name.clone(), carry, attach);
+            groups.author(*on, name.clone(), carry, attach);
         }
         RefLayout {
             groups,
@@ -375,33 +610,19 @@ impl RefLayout {
     /// previous member, or the group's attach for a bottom member; `None` when it sits
     /// directly on its commit (or holds no placement at all).
     pub fn below_of(&self, name: &gix::refs::FullNameRef) -> Option<&gix::refs::FullName> {
-        self.groups.iter().find_map(|(_, commit_groups)| {
-            commit_groups.iter().find_map(|group| {
-                let i = group.members.iter().position(|m| m.as_ref() == name)?;
-                match i {
-                    0 => group.attach.as_ref(),
-                    _ => Some(&group.members[i - 1]),
-                }
-            })
-        })
+        self.groups.below_of(name)
     }
 
     /// The commit the reference `name` stands on — `None` for unborn refs (and unknown
     /// names), which keep no stored placement.
     pub fn positioned_on(&self, name: &gix::refs::FullNameRef) -> Option<gix::ObjectId> {
-        self.placements()
-            .find(|(n, _)| n.as_ref() == name)
-            .map(|(_, on)| on)
+        self.groups.positioned_on(name)
     }
 
     /// Every positioned reference with the commit it stands on, in group order (per commit
     /// bottom→top). One entry per name — the layout's name-keyed contract.
     pub fn placements(&self) -> impl Iterator<Item = (&gix::refs::FullName, gix::ObjectId)> {
-        self.groups.iter().flat_map(|(on, commit_groups)| {
-            commit_groups
-                .iter()
-                .flat_map(move |group| group.members.iter().map(move |name| (name, *on)))
-        })
+        self.groups.placements()
     }
 
     /// [`Self::placements`] narrowed to segment-NAMING references (facts say

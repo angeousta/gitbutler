@@ -262,8 +262,8 @@ fn build_graph_editor(
     for ((_, facts), &entry) in stored.facts.iter().zip(&ref_ixs) {
         step_graph.set_ref_ambiguous(entry, facts.ambiguous);
     }
-    for (on, commit_groups) in &stored.groups {
-        let key = node_of(*on)?;
+    for (on, commit_groups) in stored.groups.rows() {
+        let key = node_of(on)?;
         let groups = commit_groups
             .iter()
             .map(|group| {
