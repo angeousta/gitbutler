@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use but_core::ref_metadata::ProjectMeta;
 use but_graph::walk::Options;
-use but_rebase::graph_rebase::selector::RelativeTo;
+use but_rebase::graph_rebase::selector::Anchor;
 use but_workspace::{
     BottomUpdate, BottomUpdateKind, integrate_upstream, worktree_conflicts_for_rebase,
 };
@@ -35,7 +35,7 @@ fn conflict_preview_reports_dirty_worktree_paths() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?
     .rebase;
@@ -72,7 +72,7 @@ fn conflict_preview_includes_index_conflicts_when_worktree_is_dirty() -> Result<
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?
     .rebase;
@@ -104,7 +104,7 @@ fn conflict_preview_uses_rebase_repo_for_preview_objects() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?
     .rebase;
@@ -145,7 +145,7 @@ fn conflict_preview_returns_empty_for_non_conflicting_dirty_worktree() -> Result
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?
     .rebase;
@@ -177,7 +177,7 @@ fn conflict_preview_returns_empty_for_ignored_only_worktree_changes() -> Result<
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?
     .rebase;

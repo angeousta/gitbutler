@@ -5,15 +5,15 @@ use but_core::RefMetadata;
 use but_rebase::{
     commit::DateMode,
     graph_rebase::{
-        CommitSelector, Editor, Pick, SuccessfulRebase, ToSelector, mutate::InsertSide,
+        CommitSelector, Editor, Pick, SuccessfulRebase, mutate::InsertSide, selector::Anchor,
     },
 };
 
 /// Inserts a blank commit relative to either a reference or a commit
 pub fn insert_blank_commit<'meta, M: RefMetadata>(
     mut editor: Editor<'meta, M>,
+    relative_to: Anchor,
     side: InsertSide,
-    relative_to: impl ToSelector,
 ) -> Result<(SuccessfulRebase<'meta, M>, CommitSelector)> {
     let commit = editor.empty_commit()?;
     let new_id = editor.new_commit(commit, DateMode::CommitterUpdateAuthorUpdate)?;

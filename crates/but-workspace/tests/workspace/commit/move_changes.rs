@@ -38,8 +38,11 @@ fn move_changes_same_commit_is_noop() -> Result<()> {
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
 
     // Moving changes from a commit to itself should be a no-op
-    let outcome =
-        move_changes_between_commits(editor, commit_id, commit_id, Vec::<DiffSpec>::new(), 0)?;
+    let outcome = {
+        let subject = editor.select_commit(commit_id)?;
+        let destination = editor.select_commit(commit_id)?;
+        move_changes_between_commits(editor, subject, destination, Vec::<DiffSpec>::new(), 0)?
+    };
 
     // Materialize should succeed
     outcome.rebase.materialize()?;
@@ -103,10 +106,12 @@ aac5238
 
     // Move three.txt from commit three to commit two
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
+    let subject = editor.select_commit(three_id)?;
+    let destination = editor.select_commit(two_id)?;
     let outcome = move_changes_between_commits(
         editor,
-        three_id,
-        two_id,
+        subject,
+        destination,
         vec![diff_spec_for_file("three.txt")],
         0,
     )?;
@@ -190,10 +195,12 @@ fn move_file_from_parent_to_head() -> Result<()> {
 
     // Move two.txt from commit two up to commit three
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
+    let subject = editor.select_commit(two_id)?;
+    let destination = editor.select_commit(three_id)?;
     let outcome = move_changes_between_commits(
         editor,
-        two_id,
-        three_id,
+        subject,
+        destination,
         vec![diff_spec_for_file("two.txt")],
         0,
     )?;
@@ -275,10 +282,12 @@ fn move_file_between_non_adjacent_commits() -> Result<()> {
 
     // Move three.txt from commit three to commit one (skipping two)
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
+    let subject = editor.select_commit(three_id)?;
+    let destination = editor.select_commit(one_id)?;
     let outcome = move_changes_between_commits(
         editor,
-        three_id,
-        one_id,
+        subject,
+        destination,
         vec![diff_spec_for_file("three.txt")],
         0,
     )?;
@@ -368,10 +377,12 @@ fn error_when_changes_not_found_in_source() -> Result<()> {
 
     // Try to move a file that doesn't exist in source commit
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
+    let subject = editor.select_commit(three_id)?;
+    let destination = editor.select_commit(two_id)?;
     let result = move_changes_between_commits(
         editor,
-        three_id,
-        two_id,
+        subject,
+        destination,
         vec![diff_spec_for_file("nonexistent.txt")],
         0,
     );

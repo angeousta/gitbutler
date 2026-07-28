@@ -13,7 +13,7 @@ use but_hunk_dependency::ui::{
     hunk_dependencies_for_workspace_changes_by_worktree_dir,
 };
 use but_rebase::graph_rebase::mutate::InsertSide;
-use but_rebase::graph_rebase::selector::RelativeTo;
+use but_rebase::graph_rebase::selector::Anchor;
 use but_workspace::ui::{BranchDetails, StackDetails};
 use gitbutler_oplog::{
     OplogExt,
@@ -424,7 +424,7 @@ fn ensure_target_commit(
             .ok_or_else(|| anyhow::anyhow!("Stack has no branches"))?;
         commit_insert_blank_only_impl(
             ctx,
-            RelativeTo::Reference(branch.reference.clone()),
+            Anchor::Reference(branch.reference.clone()),
             InsertSide::Below,
             DryRun::No,
             perm,
@@ -460,7 +460,7 @@ fn ensure_target_commit(
             .ok_or_else(|| anyhow::anyhow!("Stack has no branches"))?;
         commit_insert_blank_only_impl(
             ctx,
-            RelativeTo::Reference(branch.reference.clone()),
+            Anchor::Reference(branch.reference.clone()),
             InsertSide::Below,
             DryRun::No,
             perm,

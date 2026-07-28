@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use bstr::ByteSlice;
 use but_core::{Commit, RefMetadata, ref_metadata::ProjectMeta};
 use but_graph::walk::{Options, Seed};
-use but_rebase::graph_rebase::selector::RelativeTo;
+use but_rebase::graph_rebase::selector::Anchor;
 use but_testsupport::{
     CommandExt, InMemoryRefMetadata, git, graph_workspace, visualize_commit_graph_all,
 };
@@ -78,7 +78,7 @@ fn diamond_partially_historically_integrated_rebase() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -165,7 +165,7 @@ fn diamond_partially_historically_integrated_merge() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Merge,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -265,7 +265,7 @@ fn diamond_partially_content_integrated_rebase() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -342,7 +342,7 @@ fn diamond_partially_content_integrated_merge() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Merge,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -434,7 +434,7 @@ fn integrated_bottom_branch_no_workspace_rebase() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("B")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("B")?.detach()),
         }],
     )?;
 
@@ -501,7 +501,7 @@ fn integrated_bottom_branch_does_not_delete_local_main_or_master() -> Result<()>
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(integrated_bottom_commit),
+            selector: Anchor::Commit(integrated_bottom_commit),
         }],
     )?;
     rebase.materialize()?;
@@ -583,7 +583,7 @@ fn integrated_bottom_branch_no_workspace_merge() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Merge,
-            selector: RelativeTo::Commit(repo.rev_parse_single("B")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("B")?.detach()),
         }],
     )?;
 
@@ -664,7 +664,7 @@ fn merge_upstream_with_conflicting_target_materializes_conflicted_merge_commit()
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Merge,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -779,11 +779,11 @@ fn fully_historically_integrated_branch_leaves_workspace_shape() -> Result<()> {
         vec![
             BottomUpdate {
                 kind: BottomUpdateKind::Rebase,
-                selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+                selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
             },
             BottomUpdate {
                 kind: BottomUpdateKind::Rebase,
-                selector: RelativeTo::Commit(repo.rev_parse_single("B")?.detach()),
+                selector: Anchor::Commit(repo.rev_parse_single("B")?.detach()),
             },
         ],
     )?;
@@ -861,7 +861,7 @@ fn fully_integrated_single_branch_leaves_workspace_shape() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -941,7 +941,7 @@ fn fully_integrated_single_branch_reparents_workspace_commit_to_advanced_target(
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A^")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A^")?.detach()),
         }],
     )?;
 
@@ -999,7 +999,7 @@ fn non_bottom_update_selector_does_not_prune_fully_integrated_stack() -> Result<
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
     let ws_meta = out
@@ -1091,7 +1091,7 @@ fn fully_integrated_single_branch_reparents_workspace_commit_to_advanced_merge_t
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A^")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A^")?.detach()),
         }],
     )?;
 
@@ -1165,7 +1165,7 @@ fn fully_integrated_direct_checkout_creates_unique_canned_branch_at_target_tip()
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A^")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A^")?.detach()),
         }],
     )?;
 
@@ -1257,7 +1257,7 @@ fn fully_integrated_direct_checkout_creates_canned_branch_at_merge_target_tip() 
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A^")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A^")?.detach()),
         }],
     )?;
 
@@ -1424,7 +1424,7 @@ fn workspace_target_parent_updates_while_stack_parent_remains_anonymous_segment_
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -1494,7 +1494,7 @@ fn dry_run_reports_dirty_worktree_conflicts_against_resulting_workspace_head() -
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -1546,7 +1546,7 @@ fn dry_run_reports_index_only_conflicts_against_resulting_workspace_head() -> Re
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -1618,11 +1618,11 @@ fn partially_integrated_branch_leaves_multi_branch_stack() -> Result<()> {
         vec![
             BottomUpdate {
                 kind: BottomUpdateKind::Rebase,
-                selector: RelativeTo::Commit(repo.rev_parse_single("C")?.detach()),
+                selector: Anchor::Commit(repo.rev_parse_single("C")?.detach()),
             },
             BottomUpdate {
                 kind: BottomUpdateKind::Rebase,
-                selector: RelativeTo::Commit(repo.rev_parse_single("B")?.detach()),
+                selector: Anchor::Commit(repo.rev_parse_single("B")?.detach()),
             },
         ],
     )?;
@@ -1719,11 +1719,11 @@ fn fully_integrated_multi_branch_stack_leaves_workspace_shape() -> Result<()> {
         vec![
             BottomUpdate {
                 kind: BottomUpdateKind::Rebase,
-                selector: RelativeTo::Commit(repo.rev_parse_single("C")?.detach()),
+                selector: Anchor::Commit(repo.rev_parse_single("C")?.detach()),
             },
             BottomUpdate {
                 kind: BottomUpdateKind::Rebase,
-                selector: RelativeTo::Commit(repo.rev_parse_single("B")?.detach()),
+                selector: Anchor::Commit(repo.rev_parse_single("B")?.detach()),
             },
         ],
     )?;
@@ -1819,11 +1819,11 @@ fn fully_integrated_two_stacks_leave_workspace_shape() -> Result<()> {
         vec![
             BottomUpdate {
                 kind: BottomUpdateKind::Rebase,
-                selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+                selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
             },
             BottomUpdate {
                 kind: BottomUpdateKind::Rebase,
-                selector: RelativeTo::Commit(repo.rev_parse_single("B")?.detach()),
+                selector: Anchor::Commit(repo.rev_parse_single("B")?.detach()),
             },
         ],
     )?;
@@ -1889,7 +1889,7 @@ fn orphan_reparent_content_integrated_stack_to_target_tip() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A^")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A^")?.detach()),
         }],
     )?;
 
@@ -1929,7 +1929,7 @@ fn content_integrated_stack_does_not_reparent_while_stack_parent_remains() -> Re
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -1968,7 +1968,7 @@ fn orphan_reparent_does_not_run_when_parent_remains() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -2011,7 +2011,7 @@ fn orphan_reparent_empty_stack_to_target_tip() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Reference(gix::refs::FullName::try_from("refs/heads/B")?),
+            selector: Anchor::Reference(gix::refs::FullName::try_from("refs/heads/B")?),
         }],
     )?;
 
@@ -2077,7 +2077,7 @@ fn empty_branch_with_integrated_remote_tip_is_removed() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(topic_bottom_commit),
+            selector: Anchor::Commit(topic_bottom_commit),
         }],
     )?;
     let ws_meta = out
@@ -2189,7 +2189,7 @@ fn non_empty_branch_with_integrated_remote_tip_keeps_local_work() -> Result<()> 
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(topic_base),
+            selector: Anchor::Commit(topic_base),
         }],
     )?;
 
@@ -2290,7 +2290,7 @@ fn empty_branch_above_integrated_branch_is_preserved() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(bottom_bottom_commit),
+            selector: Anchor::Commit(bottom_bottom_commit),
         }],
     )?;
 
@@ -2365,7 +2365,7 @@ fn orphan_reparent_same_target_tip_keeps_single_parent() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
         }],
     )?;
 
@@ -2411,11 +2411,11 @@ fn orphan_reparent_two_stacks_through_merge_target() -> Result<()> {
         vec![
             BottomUpdate {
                 kind: BottomUpdateKind::Rebase,
-                selector: RelativeTo::Commit(repo.rev_parse_single("A")?.detach()),
+                selector: Anchor::Commit(repo.rev_parse_single("A")?.detach()),
             },
             BottomUpdate {
                 kind: BottomUpdateKind::Rebase,
-                selector: RelativeTo::Commit(repo.rev_parse_single("B")?.detach()),
+                selector: Anchor::Commit(repo.rev_parse_single("B")?.detach()),
             },
         ],
     )?;
@@ -2463,7 +2463,7 @@ fn review_hint_fully_integrates_direct_checkout_branch() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("B")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("B")?.detach()),
         }],
         &[ReviewIntegrationHint {
             head_commit_at_merge: review_head,
@@ -2547,7 +2547,7 @@ fn review_hint_integrates_squashed_two_commit_stack_in_managed_workspace() -> Re
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A^")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A^")?.detach()),
         }],
         &[ReviewIntegrationHint {
             head_commit_at_merge: review_head,
@@ -2654,7 +2654,7 @@ fn review_hint_integrates_squashed_two_commit_direct_checkout_branch() -> Result
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A^")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A^")?.detach()),
         }],
         &[ReviewIntegrationHint {
             head_commit_at_merge: review_head,
@@ -2750,7 +2750,7 @@ fn review_hint_integrates_squashed_prefix_and_keeps_extra_commit_in_managed_work
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A^^")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A^^")?.detach()),
         }],
         &[ReviewIntegrationHint {
             head_commit_at_merge: review_head,
@@ -2850,7 +2850,7 @@ fn review_hint_integrates_squashed_prefix_and_keeps_extra_commit_in_direct_check
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("A^^")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("A^^")?.detach()),
         }],
         &[ReviewIntegrationHint {
             head_commit_at_merge: review_head,
@@ -2940,7 +2940,7 @@ fn review_hint_integrates_prefix_but_keeps_extra_local_commit() -> Result<()> {
         &repo,
         vec![BottomUpdate {
             kind: BottomUpdateKind::Rebase,
-            selector: RelativeTo::Commit(repo.rev_parse_single("B")?.detach()),
+            selector: Anchor::Commit(repo.rev_parse_single("B")?.detach()),
         }],
         &[ReviewIntegrationHint {
             head_commit_at_merge: review_head,

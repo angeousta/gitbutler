@@ -2,7 +2,7 @@
 
 use anyhow::{Context as _, Result};
 use but_core::RefMetadata;
-use but_rebase::graph_rebase::{CommitSelector, Editor, Selector, SelectorKind, ToSelector};
+use but_rebase::graph_rebase::{CommitSelector, Editor, Selector, SelectorKind};
 use std::{borrow::Cow, collections::HashMap};
 
 use crate::graph_manipulation::traverse_nodes;
@@ -187,7 +187,7 @@ fn tip_for_ref<M: RefMetadata>(
     ref_name: &gix::refs::FullNameRef,
     repo: &gix::Repository,
 ) -> Result<CommitSelector> {
-    let reference_selector = ref_name.to_selector(editor)?;
+    let reference_selector = editor.resolve_anchor(ref_name)?;
     let head_id = repo.head_id()?.detach();
     if let Some(child_on_head_path) =
         child_on_head_first_parent_path(editor, reference_selector, head_id)?

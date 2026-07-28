@@ -41,8 +41,8 @@ fn disconnect_and_remove_middle_commit_in_linear_history() -> Result<()> {
         .context("Failed to find commit b in editor graph")?;
 
     let target = selector::StepRange {
-        child: b_selector,
-        parent: b_selector,
+        child: b_selector.into(),
+        parent: b_selector.into(),
     };
 
     editor.disconnect_range_from(
@@ -117,8 +117,8 @@ fn disconnect_and_remove_two_middle_commits_in_linear_history() -> Result<()> {
         .context("Failed to find commit a in editor graph")?;
 
     let range = selector::StepRange {
-        child: b_selector,
-        parent: a_selector,
+        child: b_selector.into(),
+        parent: a_selector.into(),
     };
 
     editor.disconnect_range_from(
@@ -192,8 +192,8 @@ fn disconnect_and_remove_commit_in_merge_history_rewires_children() -> Result<()
         .context("Failed to find commit a in editor graph")?;
 
     let range = selector::StepRange {
-        child: a_selector,
-        parent: a_selector,
+        child: a_selector.into(),
+        parent: a_selector.into(),
     };
 
     editor.disconnect_range_from(
@@ -283,8 +283,8 @@ fn disconnect_and_remove_merge_with_two_parents_and_two_children() -> Result<()>
         .context("Failed to find merge commit M in editor graph")?;
 
     let range = selector::StepRange {
-        child: merge_selector,
-        parent: merge_selector,
+        child: merge_selector.into(),
+        parent: merge_selector.into(),
     };
 
     editor.disconnect_range_from(
@@ -423,8 +423,8 @@ fn disconnect_and_remove_merge_with_two_parents_and_two_children_from_one_side()
         .context("Failed to find P1 reference in editor graph")?;
 
     let range = selector::StepRange {
-        child: m_reference_selector,
-        parent: merge_commit_selector,
+        child: m_reference_selector.into(),
+        parent: merge_commit_selector.into(),
     };
 
     editor.disconnect_range_from(
@@ -553,8 +553,8 @@ fn disconnect_remove_merge_with_two_parents_and_two_children_children_only() -> 
         .context("Failed to find P1 reference in editor graph")?;
 
     let range = selector::StepRange {
-        child: m_reference_selector,
-        parent: merge_commit_selector,
+        child: m_reference_selector.into(),
+        parent: merge_commit_selector.into(),
     };
 
     editor.disconnect_range_from(
@@ -707,8 +707,8 @@ fn disconnect_fails_when_parents_to_disconnect_is_none() -> Result<()> {
         .context("Failed to find C1 referent in editor graph")?;
 
     let range = selector::StepRange {
-        child: m_reference_selector,
-        parent: merge_commit_selector,
+        child: m_reference_selector.into(),
+        parent: merge_commit_selector.into(),
     };
 
     let err = editor
@@ -783,8 +783,8 @@ fn disconnect_fails_fast_if_parent_to_disconnect_is_not_direct_parent() -> Resul
         .context("Failed to find C1 referent in editor graph")?;
 
     let range = selector::StepRange {
-        child: m_reference_selector,
-        parent: merge_commit_selector,
+        child: m_reference_selector.into(),
+        parent: merge_commit_selector.into(),
     };
 
     let err = editor
@@ -859,8 +859,8 @@ fn disconnect_fails_fast_if_child_to_disconnect_is_not_direct_child() -> Result<
         .context("Failed to find P1 reference in editor graph")?;
 
     let range = selector::StepRange {
-        child: m_reference_selector,
-        parent: merge_commit_selector,
+        child: m_reference_selector.into(),
+        parent: merge_commit_selector.into(),
     };
 
     let err = editor

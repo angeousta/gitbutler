@@ -600,8 +600,8 @@ fn ops_on_immutable_refs_fail() -> Result<()> {
         editor
             .disconnect_range_from(
                 StepRange {
-                    child: remote,
-                    parent: remote,
+                    child: remote.into(),
+                    parent: remote.into(),
                 },
                 SelectorSet::All,
                 SelectorSet::All,
@@ -617,8 +617,8 @@ fn ops_on_immutable_refs_fail() -> Result<()> {
             .insert_range(
                 stack_a,
                 StepRange {
-                    child: remote,
-                    parent: remote,
+                    child: remote.into(),
+                    parent: remote.into(),
                 },
                 InsertSide::Above,
             )

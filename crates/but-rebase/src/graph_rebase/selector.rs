@@ -1,39 +1,99 @@
-//! How callers address steps and ranges: the selector input types.
+//! How callers address entries and ranges: the anchor and range input types.
 
 use anyhow::{Result, anyhow};
-use but_core::RefMetadata;
 
-use crate::graph_rebase::{
-    CommitSelector, Editor, RefSelector, Selector, ToCommitSelector, ToReferenceSelector,
-    ToSelector,
-};
+use crate::graph_rebase::{CommitSelector, RefSelector, Selector};
 
-/// Defines the start and end of a range by pointing to its parent-most and child-most entries.
+/// A location to position an operation against — a commit, a reference, or a selector
+/// already in hand. THE one union input of the editor's surface: operations that anchor
+/// work somewhere take `impl Into<Anchor>`, so "insert above this commit" and "insert
+/// below that branch" stay one call each, while subject parameters stay typed.
+///
+/// Resolution happens inside the operation
+/// ([`Editor::resolve_anchor`](crate::graph_rebase::Editor::resolve_anchor)): a commit id
+/// or reference name that is not in the graph fails there.
 #[derive(Debug, Clone)]
-pub struct StepRange<C, P>
-where
-    C: ToSelector,
-    P: ToSelector,
-{
-    /// The child-most entry contained within the range being defined.
-    pub child: C,
-    /// The parent-most entry contained within the range being defined.
-    pub parent: P,
+pub enum Anchor {
+    /// A commit, found by id.
+    Commit(gix::ObjectId),
+    /// A reference, found by name.
+    Reference(gix::refs::FullName),
+    /// An entry already selected — bound at capture, no resolution needed. Where the
+    /// other variants mean "whatever currently holds this id or name", this means "this
+    /// entry, whatever happens to it".
+    Resolved(Selector),
 }
 
-/// A non-empty set of selectors.
+impl From<gix::ObjectId> for Anchor {
+    fn from(value: gix::ObjectId) -> Self {
+        Self::Commit(value)
+    }
+}
+
+impl From<gix::Id<'_>> for Anchor {
+    fn from(value: gix::Id<'_>) -> Self {
+        Self::Commit(value.detach())
+    }
+}
+
+impl From<gix::refs::FullName> for Anchor {
+    fn from(value: gix::refs::FullName) -> Self {
+        Self::Reference(value)
+    }
+}
+
+impl From<&gix::refs::FullNameRef> for Anchor {
+    fn from(value: &gix::refs::FullNameRef) -> Self {
+        Self::Reference(value.to_owned())
+    }
+}
+
+impl From<&gix::refs::FullName> for Anchor {
+    fn from(value: &gix::refs::FullName) -> Self {
+        Self::Reference(value.to_owned())
+    }
+}
+
+impl From<Selector> for Anchor {
+    fn from(value: Selector) -> Self {
+        Self::Resolved(value)
+    }
+}
+
+impl From<CommitSelector> for Anchor {
+    fn from(value: CommitSelector) -> Self {
+        Self::Resolved(value.into())
+    }
+}
+
+impl From<RefSelector> for Anchor {
+    fn from(value: RefSelector) -> Self {
+        Self::Resolved(value.into())
+    }
+}
+
+/// Defines the start and end of a range by pointing to its parent-most and child-most entries.
+#[derive(Debug, Clone, Copy)]
+pub struct StepRange {
+    /// The child-most entry contained within the range being defined.
+    pub child: Selector,
+    /// The parent-most entry contained within the range being defined.
+    pub parent: Selector,
+}
+
+/// A non-empty set of anchors.
 #[derive(Debug, Clone)]
 pub struct SomeSelectors {
-    selectors: Vec<AnySelector>,
+    selectors: Vec<Anchor>,
 }
 
 impl SomeSelectors {
-    /// Build a selector set from any selector-convertible inputs; errors when empty.
+    /// Build a selector set from any anchor-convertible inputs; errors when empty.
     pub fn new<T>(selectors: impl IntoIterator<Item = T>) -> Result<Self>
     where
-        T: Into<AnySelector>,
+        T: Into<Anchor>,
     {
-        let selectors: Vec<AnySelector> = selectors.into_iter().map(Into::into).collect();
+        let selectors: Vec<Anchor> = selectors.into_iter().map(Into::into).collect();
 
         if selectors.is_empty() {
             return Err(anyhow!("Invalid selector set: This cannot be empty"));
@@ -42,68 +102,15 @@ impl SomeSelectors {
         Ok(Self { selectors })
     }
 
-    /// Returns selectors as a slice.
-    pub fn as_slice(&self) -> &[AnySelector] {
+    /// Returns the anchors as a slice.
+    pub fn as_slice(&self) -> &[Anchor] {
         &self.selectors
-    }
-}
-
-/// A heterogeneous selector input.
-#[derive(Debug, Clone)]
-pub enum AnySelector {
-    /// A selector that already points into the current graph revision.
-    Selector(Selector),
-    /// A commit id that should resolve to a pick step.
-    Commit(gix::ObjectId),
-    /// A reference name that should resolve to a reference step.
-    Reference(gix::refs::FullName),
-}
-
-impl ToSelector for AnySelector {
-    fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        match self {
-            Self::Selector(selector) => selector.to_selector(editor),
-            Self::Commit(id) => editor.select_commit(*id).map(Into::into),
-            Self::Reference(reference) => {
-                editor.select_reference(reference.as_ref()).map(Into::into)
-            }
-        }
-    }
-}
-
-impl From<Selector> for AnySelector {
-    fn from(value: Selector) -> Self {
-        Self::Selector(value)
-    }
-}
-
-impl From<CommitSelector> for AnySelector {
-    fn from(value: CommitSelector) -> Self {
-        Self::Selector(value.into())
-    }
-}
-
-impl From<RefSelector> for AnySelector {
-    fn from(value: RefSelector) -> Self {
-        Self::Selector(value.into())
-    }
-}
-
-impl From<gix::ObjectId> for AnySelector {
-    fn from(value: gix::ObjectId) -> Self {
-        Self::Commit(value)
-    }
-}
-
-impl From<gix::refs::FullName> for AnySelector {
-    fn from(value: gix::refs::FullName) -> Self {
-        Self::Reference(value)
     }
 }
 
 impl<T> TryFrom<Vec<T>> for SomeSelectors
 where
-    T: Into<AnySelector>,
+    T: Into<Anchor>,
 {
     type Error = anyhow::Error;
 
@@ -122,92 +129,6 @@ pub enum SelectorSet {
     None,
     /// A subset of children or parents should be selected.
     Some(SomeSelectors),
-}
-
-/// A commit or reference to position an operation relative to.
-#[derive(Debug, Clone)]
-pub enum RelativeToRef<'a> {
-    /// Relative to a commit
-    Commit(gix::ObjectId),
-    /// Relative to a reference
-    Reference(&'a gix::refs::FullNameRef),
-}
-
-impl ToSelector for RelativeToRef<'_> {
-    fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        match self {
-            Self::Commit(id) => editor.select_commit(*id).map(Into::into),
-            Self::Reference(reference) => editor.select_reference(reference).map(Into::into),
-        }
-    }
-}
-
-/// The fully-owned cousin of [`RelativeToRef`].
-#[derive(Debug, Clone)]
-pub enum RelativeTo {
-    /// Relative to a commit.
-    Commit(gix::ObjectId),
-    /// Relative to a reference.
-    Reference(gix::refs::FullName),
-}
-
-impl ToSelector for RelativeTo {
-    fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        match self {
-            Self::Commit(commit) => editor.select_commit(*commit).map(Into::into),
-            Self::Reference(reference) => {
-                editor.select_reference(reference.as_ref()).map(Into::into)
-            }
-        }
-    }
-}
-
-impl ToCommitSelector for gix::ObjectId {
-    fn to_commit_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<CommitSelector> {
-        editor.select_commit(*self)
-    }
-}
-
-impl ToCommitSelector for gix::Id<'_> {
-    fn to_commit_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<CommitSelector> {
-        editor.select_commit(self.detach())
-    }
-}
-
-impl ToSelector for gix::ObjectId {
-    fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        editor.select_commit(*self).map(Into::into)
-    }
-}
-
-impl ToSelector for gix::Id<'_> {
-    fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        editor.select_commit(self.detach()).map(Into::into)
-    }
-}
-
-impl ToReferenceSelector for &gix::refs::FullNameRef {
-    fn to_reference_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<RefSelector> {
-        editor.select_reference(self)
-    }
-}
-
-impl ToReferenceSelector for gix::refs::FullName {
-    fn to_reference_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<RefSelector> {
-        editor.select_reference(self.as_ref())
-    }
-}
-
-impl ToSelector for &gix::refs::FullNameRef {
-    fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        editor.select_reference(self).map(Into::into)
-    }
-}
-
-impl ToSelector for gix::refs::FullName {
-    fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector> {
-        editor.select_reference(self.as_ref()).map(Into::into)
-    }
 }
 
 #[cfg(test)]

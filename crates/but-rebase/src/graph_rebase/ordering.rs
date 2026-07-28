@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Result, bail};
 use but_core::RefMetadata;
 
-use crate::graph_rebase::{CommitSelector, Editor, PickIndex, ToCommitSelector, util};
+use crate::graph_rebase::{CommitSelector, Editor, PickIndex, util};
 
 impl<M: RefMetadata> Editor<'_, M> {
     /// Order commit selectors by parentage, with parents first and children last.
@@ -24,13 +24,12 @@ impl<M: RefMetadata> Editor<'_, M> {
     ///
     /// The ranker considers only selected commit ids and exits traversal early once all selected
     /// commits have been ranked.
-    pub fn order_commit_selectors_by_parentage<I, S>(
+    pub fn order_commit_selectors_by_parentage<I>(
         &self,
         selectors: I,
     ) -> Result<Vec<CommitSelector>>
     where
-        I: IntoIterator<Item = S>,
-        S: ToCommitSelector,
+        I: IntoIterator<Item = CommitSelector>,
     {
         // Normalize user input to unique commits while retaining first-seen order for tie-breaking.
         let mut selected = Vec::<SelectedCommit>::new();

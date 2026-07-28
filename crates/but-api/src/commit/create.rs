@@ -2,7 +2,7 @@ use crate::{WorkspaceState, commit::json::ChangesSource};
 use but_api_macros::but_api;
 use but_core::{DiffSpec, DryRun, sync::RepoExclusive};
 use but_oplog::legacy::{OperationKind, SnapshotDetails};
-use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::RelativeTo};
+use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::Anchor};
 use but_workspace::commit::ChangeSource;
 use gix::bstr::ByteSlice;
 use tracing::instrument;
@@ -21,7 +21,7 @@ use super::types::CommitCreateResult;
 #[instrument(err(Debug))]
 pub fn commit_create_only(
     ctx: &mut but_ctx::Context,
-    #[but_api(crate::commit::json::RelativeTo)] relative_to: RelativeTo,
+    #[but_api(crate::commit::json::RelativeTo)] relative_to: Anchor,
     side: InsertSide,
     changes: Vec<DiffSpec>,
     changes_source: ChangesSource,
@@ -50,7 +50,7 @@ pub fn commit_create_only(
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn commit_create_only_impl(
     ctx: &mut but_ctx::Context,
-    relative_to: RelativeTo,
+    relative_to: Anchor,
     side: InsertSide,
     changes: Vec<DiffSpec>,
     changes_source: &ChangesSource,
@@ -111,7 +111,7 @@ pub(crate) fn commit_create_only_impl(
 #[expect(clippy::too_many_arguments)]
 pub fn commit_create(
     ctx: &mut but_ctx::Context,
-    #[but_api(crate::commit::json::RelativeTo)] relative_to: RelativeTo,
+    #[but_api(crate::commit::json::RelativeTo)] relative_to: Anchor,
     side: InsertSide,
     changes: Vec<DiffSpec>,
     changes_source: ChangesSource,

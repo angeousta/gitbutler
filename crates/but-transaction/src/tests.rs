@@ -3,7 +3,7 @@ use but_core::{DiffSpec, DryRun};
 use but_ctx::Context;
 use but_oplog::legacy::{OperationKind, SnapshotDetails};
 use but_rebase::graph_rebase::mutate::InsertSide;
-use but_rebase::graph_rebase::selector::RelativeTo;
+use but_rebase::graph_rebase::selector::Anchor as GraphAnchor;
 use but_testsupport::Sandbox;
 use but_workspace::{
     branch::create_reference::{Anchor, Position},
@@ -328,7 +328,7 @@ fn create_reference_then_commit_below_anchor_keeps_commit_in_workspace() {
                 None,
             )?;
             let new_commit =
-                tx.insert_blank_commit(RelativeTo::Reference(refname.clone()), InsertSide::Below)?;
+                tx.insert_blank_commit(GraphAnchor::Reference(refname.clone()), InsertSide::Below)?;
 
             Ok(DynamicOutcome::<_, ()>::Commit(new_commit))
         },
@@ -390,8 +390,8 @@ fn move_commits_then_commit_relative_to_moved_commit() {
         snapshot_details,
         DryRun::No,
         |mut tx| {
-            tx.move_commits([one], RelativeTo::Commit(three), InsertSide::Above)?;
-            let new_commit = tx.insert_blank_commit(RelativeTo::Commit(one), InsertSide::Above)?;
+            tx.move_commits([one], GraphAnchor::Commit(three), InsertSide::Above)?;
+            let new_commit = tx.insert_blank_commit(GraphAnchor::Commit(one), InsertSide::Above)?;
 
             Ok(DynamicOutcome::<_, ()>::Commit(new_commit))
         },
@@ -446,7 +446,7 @@ fn move_commits_reorders_multiple_subjects() {
         snapshot_details,
         DryRun::No,
         |mut tx| {
-            tx.move_commits([one, two], RelativeTo::Commit(three), InsertSide::Above)?;
+            tx.move_commits([one, two], GraphAnchor::Commit(three), InsertSide::Above)?;
 
             Ok(())
         },
@@ -496,7 +496,7 @@ fn create_reference_then_commit_relative_to_it() {
                 None,
             )?;
             let new_commit =
-                tx.insert_blank_commit(RelativeTo::Reference(refname.clone()), InsertSide::Below)?;
+                tx.insert_blank_commit(GraphAnchor::Reference(refname.clone()), InsertSide::Below)?;
 
             Ok(DynamicOutcome::<_, ()>::Commit(new_commit))
         },

@@ -3,7 +3,8 @@
 use anyhow::Result;
 use but_core::{DiffSpec, RefMetadata};
 use but_rebase::graph_rebase::{
-    CommitSelector, Editor, Pick, SelectorKind, SuccessfulRebase, ToSelector, mutate::InsertSide,
+    CommitSelector, Editor, Pick, SelectorKind, SuccessfulRebase, mutate::InsertSide,
+    selector::Anchor,
 };
 
 use crate::commit_engine::{Destination, create_commit};
@@ -50,13 +51,13 @@ pub struct CommitCreateOutcome<'meta, M: RefMetadata> {
 pub fn commit_create<'meta, M: RefMetadata>(
     mut editor: Editor<'meta, M>,
     changes: Vec<DiffSpec>,
-    relative_to: impl ToSelector,
+    relative_to: Anchor,
     side: InsertSide,
     message: &str,
     context_lines: u32,
     source: ChangeSource<'_>,
 ) -> Result<CommitCreateOutcome<'meta, M>> {
-    let relative_to_selector = relative_to.to_selector(&editor)?;
+    let relative_to_selector = editor.resolve_anchor(relative_to)?;
     let parent_commit_id =
         parent_commit_id_for_new_commit(&editor, editor.kind_of(relative_to_selector), side)?;
 
@@ -130,7 +131,12 @@ fn parent_commit_id_for_new_commit<'meta, M: RefMetadata>(
         }
         (SelectorKind::Reference(reference), _) => {
             let refname = editor.lookup_reference(reference)?;
-            Some(editor.find_reference_target(refname)?.1.id)
+            Some(
+                editor
+                    .find_reference_target(editor.select_reference(refname.as_ref())?)?
+                    .1
+                    .id,
+            )
         }
         (SelectorKind::Removed, _) => None,
     })

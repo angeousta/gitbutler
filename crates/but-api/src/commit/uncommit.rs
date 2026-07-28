@@ -286,8 +286,10 @@ pub fn commit_uncommit_changes_only_with_perm(
     };
 
     let editor = Editor::for_workspace(&ws, &mut meta, &repo)?;
-    let mut outcome =
-        but_workspace::commit::uncommit_changes(editor, commit_id, changes, context_lines)?;
+    let mut outcome = {
+        let commit = editor.select_commit(commit_id)?;
+        but_workspace::commit::uncommit_changes(editor, commit, changes, context_lines)?
+    };
 
     let preview;
     let (workspace, replaced_commits, repo, meta) = if dry_run.into() {

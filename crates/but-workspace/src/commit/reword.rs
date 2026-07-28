@@ -5,7 +5,7 @@ use bstr::BStr;
 use but_core::RefMetadata;
 use but_rebase::{
     commit::DateMode,
-    graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase, ToCommitSelector},
+    graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase},
 };
 
 /// This action will rewrite a commit and any relevant history so it uses
@@ -14,7 +14,7 @@ use but_rebase::{
 /// Returns a selector to the rewritten commit
 pub fn reword<'meta, M: RefMetadata>(
     mut editor: Editor<'meta, M>,
-    commit: impl ToCommitSelector,
+    commit: CommitSelector,
     new_message: &BStr,
 ) -> Result<(SuccessfulRebase<'meta, M>, CommitSelector)> {
     let (target_selector, mut commit) = editor.find_selectable_commit(commit)?;

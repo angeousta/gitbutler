@@ -1,5 +1,5 @@
 use anyhow::Result;
-use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::RelativeToRef};
+use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::Anchor};
 use but_testsupport::visualize_commit_graph_all;
 use but_workspace::commit::insert_blank_commit;
 
@@ -23,13 +23,9 @@ fn insert_below_commit() -> Result<()> {
     let id = repo.rev_parse_single("two")?;
 
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
-    insert_blank_commit(
-        editor,
-        InsertSide::Below,
-        RelativeToRef::Commit(id.detach()),
-    )?
-    .0
-    .materialize()?;
+    insert_blank_commit(editor, Anchor::Commit(id.detach()), InsertSide::Below)?
+        .0
+        .materialize()?;
 
     snapbox::assert_data_eq!(
         visualize_commit_graph_all(&repo)?,
@@ -67,13 +63,9 @@ fn insert_above_commit() -> Result<()> {
     let id = repo.rev_parse_single("two")?;
 
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
-    insert_blank_commit(
-        editor,
-        InsertSide::Above,
-        RelativeToRef::Commit(id.detach()),
-    )?
-    .0
-    .materialize()?;
+    insert_blank_commit(editor, Anchor::Commit(id.detach()), InsertSide::Above)?
+        .0
+        .materialize()?;
 
     snapbox::assert_data_eq!(
         visualize_commit_graph_all(&repo)?,
@@ -111,8 +103,8 @@ fn insert_below_reference() -> Result<()> {
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
     insert_blank_commit(
         editor,
+        Anchor::Reference(reference.name().to_owned()),
         InsertSide::Below,
-        RelativeToRef::Reference(reference.name()),
     )?
     .0
     .materialize()?;
@@ -153,8 +145,8 @@ fn insert_above_reference() -> Result<()> {
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
     insert_blank_commit(
         editor,
+        Anchor::Reference(reference.name().to_owned()),
         InsertSide::Above,
-        RelativeToRef::Reference(reference.name()),
     )?
     .0
     .materialize()?;

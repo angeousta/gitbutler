@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use anyhow::{Context as _, anyhow};
 use but_core::{DiffSpec, RefMetadata, ref_metadata::StackId, sync::RepoExclusive};
 use but_db::DbHandle;
-use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::RelativeToRef};
+use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::Anchor};
 
 use crate::Outcome;
 
@@ -115,7 +115,7 @@ pub(crate) fn handle_changes(
         let outcome = but_workspace::commit::commit_create(
             editor,
             diff_specs,
-            RelativeToRef::Reference(full_ref_name.as_ref()),
+            Anchor::Reference(full_ref_name.clone()),
             InsertSide::Below,
             &commit_message,
             context_lines,

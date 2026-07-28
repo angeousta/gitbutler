@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use but_core::{RefMetadata, commit::Headers};
 use but_error::bail_precondition;
 use but_rebase::graph_rebase::{
-    Editor, Selector, SelectorKind, SuccessfulRebase, ToSelector,
+    Editor, Selector, SelectorKind, SuccessfulRebase,
     mutate::Reconnect,
     selector::{SelectorSet, StepRange},
 };
@@ -288,7 +288,7 @@ pub fn get_initial_integration_steps_for_branch<M: RefMetadata>(
     let target_relations = target_ref_name
         .as_ref()
         .map(|target_ref_name| {
-            let target_ref_selector = target_ref_name.as_ref().to_selector(&editor)?;
+            let target_ref_selector = editor.resolve_anchor(target_ref_name.as_ref())?;
             classify_selectors_against_target_ref(
                 &editor,
                 target_ref_selector,

@@ -42,8 +42,9 @@ pub fn commit(
     }
 
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), meta, repo)?;
+    let commit = editor.select_commit(input.commit_id)?;
     let (rebase, edited_commit_selector) =
-        but_workspace::commit::reword(editor, input.commit_id, message.as_bytes().as_bstr())?;
+        but_workspace::commit::reword(editor, commit, message.as_bytes().as_bstr())?;
     let new_commit_id = rebase.lookup_pick(edited_commit_selector)?;
     rebase.materialize()?;
 

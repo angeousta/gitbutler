@@ -8,7 +8,7 @@ use bstr::BString;
 use but_core::{DiffSpec, RefMetadata};
 use but_rebase::{
     commit::DateMode,
-    graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase, ToCommitSelector},
+    graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase},
 };
 
 use crate::tree_manipulation::{ChangesSource, create_tree_without_diff};
@@ -66,7 +66,7 @@ struct GroupedUncommitChanges {
 /// them so they appear in the working directory as uncommitted changes.
 pub fn uncommit_changes<'meta, M: RefMetadata>(
     editor: Editor<'meta, M>,
-    commit: impl ToCommitSelector,
+    commit: CommitSelector,
     changes: impl IntoIterator<Item = DiffSpec>,
     context_lines: u32,
 ) -> Result<UncommitChangesOutcome<'meta, M>> {
@@ -110,7 +110,10 @@ pub fn uncommit_changes_from_commits<'meta, M: RefMetadata>(
     let mut failures = Vec::new();
     let mut valid_commit_ids = Vec::new();
     for group in &groups {
-        match editor.find_selectable_commit(group.commit_id) {
+        match editor
+            .select_commit(group.commit_id)
+            .and_then(|sel| editor.find_selectable_commit(sel))
+        {
             Ok((_selector, commit)) => {
                 if commit.clone().attach(editor.repo()).is_conflicted() {
                     failures.push(failure(
@@ -125,7 +128,8 @@ pub fn uncommit_changes_from_commits<'meta, M: RefMetadata>(
         }
     }
 
-    let ordered_selectors = editor.order_commit_selectors_by_parentage(valid_commit_ids)?;
+    let ordered_selectors =
+        editor.order_commit_selectors_by_parentage(editor.select_commits(valid_commit_ids)?)?;
     let mut ordered_ids = ordered_selectors
         .iter()
         .map(|selector| editor.lookup_pick(*selector))
@@ -141,7 +145,19 @@ pub fn uncommit_changes_from_commits<'meta, M: RefMetadata>(
             continue;
         };
 
-        match uncommit_changes_no_rebase(editor, commit_id, group.changes.clone(), context_lines) {
+        let commit_selector = match editor.select_commit(commit_id) {
+            Ok(selector) => selector,
+            Err(err) => {
+                tracing::warn!("skipping uncommit for {commit_id}: {err:#}");
+                continue;
+            }
+        };
+        match uncommit_changes_no_rebase(
+            editor,
+            commit_selector,
+            group.changes.clone(),
+            context_lines,
+        ) {
             Ok((updated_editor, _selector)) => {
                 editor = updated_editor;
                 success_count += 1;
@@ -181,7 +197,7 @@ impl<M: RefMetadata> std::fmt::Debug for UncommitChangesNoRebaseError<'_, M> {
 
 fn uncommit_changes_no_rebase<'meta, M: RefMetadata>(
     mut editor: Editor<'meta, M>,
-    commit: impl ToCommitSelector,
+    commit: CommitSelector,
     changes: impl IntoIterator<Item = DiffSpec>,
     context_lines: u32,
 ) -> std::result::Result<(Editor<'meta, M>, CommitSelector), UncommitChangesNoRebaseError<'meta, M>>
@@ -197,7 +213,7 @@ fn uncommit_changes_no_rebase<'meta, M: RefMetadata>(
 
 fn uncommit_changes_no_rebase_inner<M: RefMetadata>(
     editor: &mut Editor<'_, M>,
-    commit: impl ToCommitSelector,
+    commit: CommitSelector,
     changes: impl IntoIterator<Item = DiffSpec>,
     context_lines: u32,
 ) -> Result<CommitSelector> {

@@ -408,7 +408,7 @@ pub enum RelativeTo {
 #[cfg(feature = "export-schema")]
 but_schemars::register_sdk_type!(RelativeTo);
 
-impl From<RelativeTo> for but_rebase::graph_rebase::selector::RelativeTo {
+impl From<RelativeTo> for but_rebase::graph_rebase::selector::Anchor {
     fn from(value: RelativeTo) -> Self {
         match value {
             RelativeTo::Commit(commit) => Self::Commit(commit),

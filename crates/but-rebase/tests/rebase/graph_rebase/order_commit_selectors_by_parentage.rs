@@ -55,7 +55,7 @@ fn handles_zero_nodes() -> Result<()> {
 "#]]
     );
 
-    let ordered = editor.order_commit_selectors_by_parentage(Vec::<gix::ObjectId>::new())?;
+    let ordered = editor.order_commit_selectors_by_parentage(Vec::new())?;
     let ordered_ids = short_ids(&editor, &ordered)?;
     snapbox::assert_data_eq!(
         ordered_ids.to_debug(),
@@ -90,7 +90,7 @@ fn handles_one_node() -> Result<()> {
     );
 
     let base = repo.head_id()?.detach();
-    let ordered = editor.order_commit_selectors_by_parentage([base])?;
+    let ordered = editor.order_commit_selectors_by_parentage(editor.select_commits([base])?)?;
     let ordered_ids = short_ids(&editor, &ordered)?;
     snapbox::assert_data_eq!(
         ordered_ids.to_debug(),
@@ -123,7 +123,8 @@ fn orders_linear_commits_parent_first_for_n_nodes() -> Result<()> {
     let b = repo.rev_parse_single("HEAD~1")?.detach();
     let c = repo.rev_parse_single("HEAD")?.detach();
 
-    let ordered = editor.order_commit_selectors_by_parentage([c, a, b, base])?;
+    let ordered =
+        editor.order_commit_selectors_by_parentage(editor.select_commits([c, a, b, base])?)?;
     let ordered_ids = short_ids(&editor, &ordered)?;
     snapbox::assert_data_eq!(
         ordered_ids.to_debug(),
@@ -176,7 +177,7 @@ fn orders_disjoint_commits_by_editor_graph_traversal_1() -> Result<()> {
     let a = repo.rev_parse_single("A")?.detach();
     let b = repo.rev_parse_single("B")?.detach();
 
-    let ordered = editor.order_commit_selectors_by_parentage([b, a])?;
+    let ordered = editor.order_commit_selectors_by_parentage(editor.select_commits([b, a])?)?;
     let ordered_ids = short_ids(&editor, &ordered)?;
     snapbox::assert_data_eq!(
         ordered_ids.to_debug(),
@@ -231,7 +232,7 @@ fn orders_disjoint_commits_by_editor_graph_traversal_2() -> Result<()> {
     // The first parent of the tip of B
     let b1 = repo.rev_parse_single("B~")?.detach();
 
-    let ordered = editor.order_commit_selectors_by_parentage([b, a, b1])?;
+    let ordered = editor.order_commit_selectors_by_parentage(editor.select_commits([b, a, b1])?)?;
     let ordered_ids = short_ids(&editor, &ordered)?;
     // The order should be:
     // 1. The first parent of B's tip
@@ -293,7 +294,8 @@ fn orders_disjoint_commits_by_editor_graph_traversal_3() -> Result<()> {
     // The second-level parent of the tip of C
     let c2 = repo.rev_parse_single("C~2")?.detach();
 
-    let ordered = editor.order_commit_selectors_by_parentage([b, c1, a, c2])?;
+    let ordered =
+        editor.order_commit_selectors_by_parentage(editor.select_commits([b, c1, a, c2])?)?;
     let ordered_ids = short_ids(&editor, &ordered)?;
     // The order should be:
     // 1. The second-level parent of the tip of C
@@ -351,8 +353,10 @@ fn errors_when_selected_commit_is_absent_from_editor_graph() -> Result<()> {
 
     let orphan = repo.rev_parse_single("orphan")?.detach();
 
+    // Selection is where absence surfaces now: the ordering API takes commit
+    // selectors, so a commit outside the editor graph fails at `select_commits`.
     let error = editor
-        .order_commit_selectors_by_parentage([orphan])
+        .select_commits([orphan])
         .expect_err("commits absent from editor graph should fail selection");
 
     let message = error.to_string();
@@ -389,7 +393,8 @@ fn deduplicates_duplicate_selectors_by_commit_id() -> Result<()> {
     let b = repo.rev_parse_single("HEAD~1")?.detach();
     let c = repo.rev_parse_single("HEAD")?.detach();
 
-    let ordered = editor.order_commit_selectors_by_parentage([b, c, b, a, c])?;
+    let ordered =
+        editor.order_commit_selectors_by_parentage(editor.select_commits([b, c, b, a, c])?)?;
     let ordered_ids = short_ids(&editor, &ordered)?;
     snapbox::assert_data_eq!(
         ordered_ids.to_debug(),
@@ -428,7 +433,8 @@ fn orders_commit_present_in_editor_graph_even_if_workspace_projection_stale() ->
     let a_selector = editor.select_commit(a)?;
     editor.replace_pick(a_selector, Pick::new_pick(rewritten_a))?;
 
-    let ordered = editor.order_commit_selectors_by_parentage([rewritten_a])?;
+    let ordered =
+        editor.order_commit_selectors_by_parentage(editor.select_commits([rewritten_a])?)?;
     let ordered_ids = short_ids(&editor, &ordered)?;
     snapbox::assert_data_eq!(
         ordered_ids.to_debug(),
@@ -461,15 +467,15 @@ fn orders_commit_disconnected_from_checkout_roots_if_still_in_editor_graph() -> 
 
     editor.disconnect_range_from(
         selector::StepRange {
-            child: b_selector,
-            parent: b_selector,
+            child: b_selector.into(),
+            parent: b_selector.into(),
         },
         selector::SelectorSet::All,
         selector::SelectorSet::All,
         Reconnect::Skip,
     )?;
 
-    let ordered = editor.order_commit_selectors_by_parentage([b])?;
+    let ordered = editor.order_commit_selectors_by_parentage(editor.select_commits([b])?)?;
     let ordered_ids = short_ids(&editor, &ordered)?;
     snapbox::assert_data_eq!(
         ordered_ids.to_debug(),
@@ -522,7 +528,9 @@ fn orders_all_commits_in_y_shaped_two_branch_fixture() -> Result<()> {
     let right_ref_selector = editor.select_reference(right_ref.as_ref())?;
     let right_selector = editor.select_commit(right)?;
 
-    let ordered = editor.order_commit_selectors_by_parentage([merge, right, left, shared, base])?;
+    let ordered = editor.order_commit_selectors_by_parentage(
+        editor.select_commits([merge, right, left, shared, base])?,
+    )?;
     let ordered_ids = short_ids(&editor, &ordered)?;
     assert_eq!(
         ordered_ids,
@@ -539,8 +547,8 @@ fn orders_all_commits_in_y_shaped_two_branch_fixture() -> Result<()> {
     // graph.
     editor.disconnect_range_from(
         selector::StepRange {
-            child: right_ref_selector,
-            parent: right_selector,
+            child: right_ref_selector.into(),
+            parent: right_selector.into(),
         },
         selector::SelectorSet::All,
         selector::SelectorSet::None,
@@ -561,7 +569,9 @@ fn orders_all_commits_in_y_shaped_two_branch_fixture() -> Result<()> {
     let shared = repo.rev_parse_single("right~")?.detach();
     let base = repo.rev_parse_single("right~2")?.detach();
 
-    let ordered = editor.order_commit_selectors_by_parentage([merge, right, left, shared, base])?;
+    let ordered = editor.order_commit_selectors_by_parentage(
+        editor.select_commits([merge, right, left, shared, base])?,
+    )?;
     let ordered_ids = short_ids(&editor, &ordered)?;
     assert_eq!(
         ordered_ids,
@@ -574,7 +584,8 @@ fn orders_all_commits_in_y_shaped_two_branch_fixture() -> Result<()> {
         ]
     );
 
-    let leaf_ordered = editor.order_commit_selectors_by_parentage([merge, right])?;
+    let leaf_ordered =
+        editor.order_commit_selectors_by_parentage(editor.select_commits([merge, right])?)?;
     let leaf_ordered_ids = short_ids(&editor, &leaf_ordered)?;
     assert_eq!(leaf_ordered_ids, vec![short_id(merge), short_id(right)]);
 

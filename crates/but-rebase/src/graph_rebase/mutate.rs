@@ -13,11 +13,9 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use but_core::RefMetadata;
 use serde::{Deserialize, Serialize};
 
+use crate::graph_rebase::selector::Anchor;
 use crate::graph_rebase::selector::{SelectorSet, SomeSelectors, StepRange};
-use crate::graph_rebase::{
-    CommitSelector, Editor, Pick, RefSelector, Selector, Step, ToCommitSelector,
-    ToReferenceSelector, ToSelector,
-};
+use crate::graph_rebase::{CommitSelector, Editor, Pick, RefSelector, Selector, Step};
 
 /// Edge positions captured at one instant (a frame), looked up later against parent arrays
 /// that have since shifted. `current` maps a captured position to today's parent number;
@@ -183,6 +181,18 @@ impl<M: RefMetadata> Editor<'_, M> {
         }
     }
 
+    /// Select several commits at once, in input order — the batch form of
+    /// [`Self::select_commit`], for operations that take a list of subjects.
+    pub fn select_commits(
+        &self,
+        targets: impl IntoIterator<Item = gix::ObjectId>,
+    ) -> Result<Vec<CommitSelector>> {
+        targets
+            .into_iter()
+            .map(|id| self.select_commit(id))
+            .collect()
+    }
+
     /// Get a selector to a particular commit in the graph
     pub fn try_select_commit(&self, target: gix::ObjectId) -> Option<CommitSelector> {
         for node_idx in self.graph.node_ids() {
@@ -223,33 +233,29 @@ impl<M: RefMetadata> Editor<'_, M> {
 
     /// Replace the pick at `target` with `pick`, recording a commit mapping from the old
     /// to the new id (unless either side is untracked).
-    pub fn replace_pick(&mut self, target: impl ToCommitSelector, pick: Pick) -> Result<()> {
-        let target = target.to_commit_selector(self)?;
+    pub fn replace_pick(&mut self, target: CommitSelector, pick: Pick) -> Result<()> {
         self.replace(target.inner, Step::Pick(pick)).map(|_| ())
     }
 
     /// Drop the pick at `target` in place: the entry tombstones, and the rebase replays
     /// history without it — children resolve through the tombstone to its parents. Unlike
     /// [`Self::remove_commit`], the surrounding edges are not rewired eagerly.
-    pub fn drop_commit(&mut self, target: impl ToCommitSelector) -> Result<()> {
-        let target = target.to_commit_selector(self)?;
+    pub fn drop_commit(&mut self, target: CommitSelector) -> Result<()> {
         self.replace(target.inner, Step::None).map(|_| ())
     }
 
     /// Delete the reference at `target`: dependents heal past it, while its name and
     /// stored position are retained so stale selectors keep resolving.
-    pub fn remove_reference(&mut self, target: impl ToReferenceSelector) -> Result<()> {
-        let target = target.to_reference_selector(self)?;
+    pub fn remove_reference(&mut self, target: RefSelector) -> Result<()> {
         self.replace(target.inner, Step::None).map(|_| ())
     }
 
     /// Rename the reference at `target` to `refname`, keeping its mutability.
     pub fn rename_reference(
         &mut self,
-        target: impl ToReferenceSelector,
+        target: RefSelector,
         refname: gix::refs::FullName,
     ) -> Result<()> {
-        let target = target.to_reference_selector(self)?;
         self.replace(target.inner, Step::new_reference(refname))
             .map(|_| ())
     }
@@ -258,13 +264,12 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// pick records a commit mapping from the old to the new id. Replacement stays within
     /// its namespace: a pick can become a pick or a tombstone, a reference can be renamed
     /// or deleted — never one into the other.
-    pub(crate) fn replace(&mut self, target: impl ToSelector, step: Step) -> Result<Step> {
+    pub(crate) fn replace(&mut self, target: Selector, step: Step) -> Result<Step> {
         let out = self.replace_impl(target, step);
         self.verified(out)
     }
 
-    fn replace_impl(&mut self, target: impl ToSelector, step: Step) -> Result<Step> {
-        let target = target.to_selector(self)?;
+    fn replace_impl(&mut self, target: Selector, step: Step) -> Result<Step> {
         let old = self.graph.step_view(target.id);
         if let (Step::Pick(from), Step::Pick(to)) = (&old, &step)
             && !from.exclude_from_tracking
@@ -305,11 +310,7 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// children onto the disconnected parents. The common form of
     /// [`Self::disconnect_range_from`]. Internal: the only callers are `remove_commit`
     /// and `move_reference`; kept `pub(crate)` rather than exposed on the public surface.
-    pub(crate) fn disconnect_range<C, P>(&mut self, target: StepRange<C, P>) -> Result<()>
-    where
-        C: ToSelector,
-        P: ToSelector,
-    {
+    pub(crate) fn disconnect_range(&mut self, target: StepRange) -> Result<()> {
         self.disconnect_range_from(target, SelectorSet::All, SelectorSet::All, Reconnect::Heal)
     }
 
@@ -320,8 +321,8 @@ impl<M: RefMetadata> Editor<'_, M> {
     ///
     /// `remove_commit` deletes a commit; [`Self::detach`] severs a link between two
     /// commits that both survive.
-    pub fn remove_commit(&mut self, node: impl ToSelector) -> Result<()> {
-        let node = node.to_selector(self)?;
+    pub fn remove_commit(&mut self, node: CommitSelector) -> Result<()> {
+        let node = Selector::from(node);
         self.disconnect_range(StepRange {
             child: node,
             parent: node,
@@ -336,17 +337,13 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// errors. [`Reconnect::Heal`] rewires the disconnected children onto the disconnected
     /// parents; [`Reconnect::Skip`] leaves them apart — which is also the only mode where
     /// `parents_to_disconnect` may be `SelectorSet::None`.
-    pub fn disconnect_range_from<C, P>(
+    pub fn disconnect_range_from(
         &mut self,
-        target: StepRange<C, P>,
+        target: StepRange,
         children_to_disconnect: SelectorSet,
         parents_to_disconnect: SelectorSet,
         reconnect: Reconnect,
-    ) -> Result<()>
-    where
-        C: ToSelector,
-        P: ToSelector,
-    {
+    ) -> Result<()> {
         let out = self.disconnect_range_from_impl(
             target,
             children_to_disconnect,
@@ -362,21 +359,17 @@ impl<M: RefMetadata> Editor<'_, M> {
     // the carry/position corruption is caught only by the debug per-mutation assert or, late,
     // at the rebase boundary — never at the offending edit. The long-term hardening is typed
     // phase-result structs carrying that ordering instead of threaded Vec/Option args.
-    fn disconnect_range_from_impl<C, P>(
+    fn disconnect_range_from_impl(
         &mut self,
-        target: StepRange<C, P>,
+        target: StepRange,
         children_to_disconnect: SelectorSet,
         parents_to_disconnect: SelectorSet,
         reconnect: Reconnect,
-    ) -> Result<()>
-    where
-        C: ToSelector,
-        P: ToSelector,
-    {
+    ) -> Result<()> {
         let skip_reconnect_step = matches!(reconnect, Reconnect::Skip);
         let StepRange { child, parent } = target;
-        let mut target_child = child.to_selector(self)?;
-        let mut target_parent = parent.to_selector(self)?;
+        let mut target_child = child;
+        let mut target_parent = parent;
         // A single-entry range that is just a reference: it leaves its group (members above
         // close the gap) and gives up its edges — with a reconnect they stay as plain edges
         // onto the pick, without one they are removed outright.
@@ -417,7 +410,7 @@ impl<M: RefMetadata> Editor<'_, M> {
                 children
                     .as_slice()
                     .iter()
-                    .map(|from_child| from_child.to_selector(self))
+                    .map(|from_child| self.resolve_anchor(from_child.clone()))
                     .collect::<Result<Vec<_>>>()?,
             ),
         };
@@ -437,7 +430,7 @@ impl<M: RefMetadata> Editor<'_, M> {
                 parents
                     .as_slice()
                     .iter()
-                    .map(|from_parent| from_parent.to_selector(self))
+                    .map(|from_parent| self.resolve_anchor(from_parent.clone()))
                     .collect::<Result<Vec<_>>>()?,
             ),
         };
@@ -796,18 +789,14 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// when set, those entries are connected instead. [`ParentReparentingOrder`] decides
     /// whether newly connected parents go before or after existing parents on the range's
     /// parent-most entry.
-    pub fn insert_range_into<C, P>(
+    pub fn insert_range_into(
         &mut self,
-        target: impl ToSelector,
-        range: StepRange<C, P>,
+        target: impl Into<Anchor>,
+        range: StepRange,
         side: InsertSide,
         nodes_to_connect: Option<SomeSelectors>,
         parent_reparenting_order: ParentReparentingOrder,
-    ) -> Result<()>
-    where
-        C: ToSelector,
-        P: ToSelector,
-    {
+    ) -> Result<()> {
         let out = self.insert_range_into_impl(
             target,
             range,
@@ -818,22 +807,16 @@ impl<M: RefMetadata> Editor<'_, M> {
         self.verified(out)
     }
 
-    fn insert_range_into_impl<C, P>(
+    fn insert_range_into_impl(
         &mut self,
-        target: impl ToSelector,
-        range: StepRange<C, P>,
+        target: impl Into<Anchor>,
+        range: StepRange,
         side: InsertSide,
         nodes_to_connect: Option<SomeSelectors>,
         parent_reparenting_order: ParentReparentingOrder,
-    ) -> Result<()>
-    where
-        C: ToSelector,
-        P: ToSelector,
-    {
+    ) -> Result<()> {
         let StepRange { child, parent } = range;
-        let target = target.to_selector(self)?;
-        let child = child.to_selector(self)?;
-        let parent = parent.to_selector(self)?;
+        let target = self.resolve_anchor(target)?;
 
         // An empty range — a lone reference — is pure position data: it folds into the
         // target's group, and any entries to connect become the edges entering through it.
@@ -1038,7 +1021,7 @@ impl<M: RefMetadata> Editor<'_, M> {
         let parents_to_add = if let Some(nodes_to_connect) = nodes_to_connect {
             let mut entries = Vec::new();
             for any_selector in nodes_to_connect.as_slice() {
-                let entry = any_selector.to_selector(self)?;
+                let entry = self.resolve_anchor(any_selector.clone())?;
                 // A reference parent: the pick edge goes to its pick and the edge
                 // joins its group once the final parent number is known.
                 if self.graph.is_positioned(entry.id) {
@@ -1121,16 +1104,12 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// [`Self::insert_range_into`] with no `nodes_to_connect` and
     /// [`ParentReparentingOrder::Prepend`]: the target's children (above) or parents (below)
     /// are reconnected onto the range, reparented parents becoming the first-parent line.
-    pub fn insert_range<C, P>(
+    pub fn insert_range(
         &mut self,
-        target: impl ToSelector,
-        range: StepRange<C, P>,
+        target: impl Into<Anchor>,
+        range: StepRange,
         side: InsertSide,
-    ) -> Result<()>
-    where
-        C: ToSelector,
-        P: ToSelector,
-    {
+    ) -> Result<()> {
         self.insert_range_into(target, range, side, None, ParentReparentingOrder::Prepend)
     }
 
@@ -1142,19 +1121,19 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// onto its old pick) and re-anchors at the target.
     pub fn move_reference(
         &mut self,
-        subject: impl ToReferenceSelector,
-        target: impl ToSelector,
+        subject: RefSelector,
+        target: impl Into<Anchor>,
         side: InsertSide,
     ) -> Result<()> {
-        let subject = subject.to_reference_selector(self)?;
         if !self.graph.is_positioned(subject.inner.id) {
             bail!("Can only move a reference that holds a position");
         }
+        let subject = Selector::from(subject);
         let range = StepRange {
             child: subject,
             parent: subject,
         };
-        self.disconnect_range(range.clone())?;
+        self.disconnect_range(range)?;
         self.insert_range(target, range, side)
     }
 
@@ -1182,7 +1161,7 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// returning its selector (see [`InsertSide`] for how edges rewire).
     pub fn insert_pick(
         &mut self,
-        target: impl ToSelector,
+        target: impl Into<Anchor>,
         pick: Pick,
         side: InsertSide,
     ) -> Result<CommitSelector> {
@@ -1194,7 +1173,7 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// its selector (see [`InsertSide`] for how it takes a position).
     pub fn insert_reference(
         &mut self,
-        target: impl ToSelector,
+        target: impl Into<Anchor>,
         refname: gix::refs::FullName,
         side: InsertSide,
     ) -> Result<RefSelector> {
@@ -1206,7 +1185,7 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// returning a selector to it.
     pub(crate) fn insert(
         &mut self,
-        target: impl ToSelector,
+        target: impl Into<Anchor>,
         step: Step,
         side: InsertSide,
     ) -> Result<Selector> {
@@ -1216,11 +1195,11 @@ impl<M: RefMetadata> Editor<'_, M> {
 
     fn insert_impl(
         &mut self,
-        target: impl ToSelector,
+        target: impl Into<Anchor>,
         step: Step,
         side: InsertSide,
     ) -> Result<Selector> {
-        let target = target.to_selector(self)?;
+        let target = self.resolve_anchor(target)?;
         let inserting_reference = matches!(step, Step::Reference { .. });
         let target_positioned = self.graph.is_positioned(target.id);
         match (side, target_positioned) {
@@ -1348,7 +1327,7 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// [`Self::push_edge`] from each of `entries` onto `parent`.
     fn push_edges_onto(&mut self, entries: &SomeSelectors, parent: Selector) -> Result<()> {
         for any_selector in entries.as_slice() {
-            let entry = any_selector.to_selector(self)?;
+            let entry = self.resolve_anchor(any_selector.clone())?;
             self.push_edge(entry, parent)?;
         }
         Ok(())
@@ -1387,7 +1366,7 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// Append an edge from `child` to `parent` after `child`'s existing parents.
     ///
     /// Reference endpoints behave as in [`Self::insert_edge`].
-    pub fn push_edge(&mut self, child: impl ToSelector, parent: impl ToSelector) -> Result<()> {
+    pub fn push_edge(&mut self, child: impl Into<Anchor>, parent: impl Into<Anchor>) -> Result<()> {
         self.insert_edge(child, parent, usize::MAX)
     }
 
@@ -1402,8 +1381,8 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// members below it) gains the new edge.
     pub fn insert_edge(
         &mut self,
-        child: impl ToSelector,
-        parent: impl ToSelector,
+        child: impl Into<Anchor>,
+        parent: impl Into<Anchor>,
         parent_number: usize,
     ) -> Result<()> {
         let out = self.insert_edge_impl(child, parent, parent_number);
@@ -1412,12 +1391,12 @@ impl<M: RefMetadata> Editor<'_, M> {
 
     fn insert_edge_impl(
         &mut self,
-        child: impl ToSelector,
-        parent: impl ToSelector,
+        child: impl Into<Anchor>,
+        parent: impl Into<Anchor>,
         parent_number: usize,
     ) -> Result<()> {
-        let child = child.to_selector(self)?;
-        let parent = parent.to_selector(self)?;
+        let child = self.resolve_anchor(child)?;
+        let parent = self.resolve_anchor(parent)?;
         self.ensure_acyclic(child.id, parent.id)?;
 
         if self.graph.state_of(child.id).is_some() {
@@ -1483,8 +1462,8 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// deletes a commit.
     pub fn detach(
         &mut self,
-        child: impl ToSelector,
-        parent: impl ToSelector,
+        child: impl Into<Anchor>,
+        parent: impl Into<Anchor>,
     ) -> Result<Vec<usize>> {
         let out = self.detach_impl(child, parent);
         self.verified(out)
@@ -1498,11 +1477,11 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// nothing is inserted).
     pub fn reparent_edges(
         &mut self,
-        child: impl ToSelector,
-        from: impl ToSelector,
-        to: impl ToSelector,
+        child: impl Into<Anchor>,
+        from: impl Into<Anchor>,
+        to: impl Into<Anchor>,
     ) -> Result<Vec<usize>> {
-        let child = child.to_selector(self)?;
+        let child = self.resolve_anchor(child)?;
         let removed = self.detach(child, from)?;
         if let Some(&parent_number) = removed.iter().min() {
             self.insert_edge(child, to, parent_number)?;
@@ -1512,11 +1491,11 @@ impl<M: RefMetadata> Editor<'_, M> {
 
     fn detach_impl(
         &mut self,
-        child: impl ToSelector,
-        parent: impl ToSelector,
+        child: impl Into<Anchor>,
+        parent: impl Into<Anchor>,
     ) -> Result<Vec<usize>> {
-        let child = child.to_selector(self)?;
-        let parent = parent.to_selector(self)?;
+        let child = self.resolve_anchor(child)?;
+        let parent = self.resolve_anchor(parent)?;
 
         // A reference child holds one conceptual downward edge (order 0) — its pick. It is
         // reported but not cleared; a follow-up insert_edge re-points, and a position without

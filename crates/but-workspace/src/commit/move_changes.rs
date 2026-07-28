@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use but_core::{DiffSpec, RefMetadata, RepositoryExt};
 use but_rebase::{
     commit::DateMode,
-    graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase, ToCommitSelector},
+    graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase},
 };
 
 use crate::tree_manipulation::{ChangesSource, create_tree_without_diff};
@@ -40,8 +40,8 @@ pub struct MoveChangesOutcome<'meta, M: RefMetadata> {
 /// `outcome.rebase.materialize()` to persist the changes.
 pub fn move_changes_between_commits<'meta, M: RefMetadata>(
     mut editor: Editor<'meta, M>,
-    source_commit: impl ToCommitSelector,
-    destination_commit: impl ToCommitSelector,
+    source_commit: CommitSelector,
+    destination_commit: CommitSelector,
     changes_to_move: impl IntoIterator<Item = DiffSpec>,
     context_lines: u32,
 ) -> Result<MoveChangesOutcome<'meta, M>> {

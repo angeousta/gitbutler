@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use but_core::{DiffSpec, RefMetadata};
-use but_rebase::graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase, ToCommitSelector};
+use but_rebase::graph_rebase::{CommitSelector, Editor, Pick, SuccessfulRebase};
 
 use crate::commit_engine::{Destination, create_commit};
 
@@ -52,7 +52,7 @@ pub struct CommitAmendOutcome<'meta, M: RefMetadata> {
 /// in the `changes` parameter.
 pub fn commit_amend<'meta, M: RefMetadata>(
     mut editor: Editor<'meta, M>,
-    commit: impl ToCommitSelector,
+    commit: CommitSelector,
     changes: Vec<DiffSpec>,
     context_lines: u32,
     source: ChangeSource<'_>,

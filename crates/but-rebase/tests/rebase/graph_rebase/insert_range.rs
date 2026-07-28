@@ -68,8 +68,8 @@ fn insert_single_node_segment_above() -> Result<()> {
         .context("Failed to find reference b in editor graph")?;
 
     let range = selector::StepRange {
-        child: a_selector,
-        parent: a_selector,
+        child: a_selector.into(),
+        parent: a_selector.into(),
     };
 
     editor.insert_range(b_selector, range, mutate::InsertSide::Above)?;
@@ -162,8 +162,8 @@ fn insert_single_node_segment_below() -> Result<()> {
         .context("Failed to find commit b in editor graph")?;
 
     let range = selector::StepRange {
-        child: a_selector,
-        parent: a_selector,
+        child: a_selector.into(),
+        parent: a_selector.into(),
     };
 
     editor.insert_range(b_selector, range, mutate::InsertSide::Below)?;
@@ -262,8 +262,8 @@ fn insert_multi_node_segment_above() -> Result<()> {
         .context("Failed to find parent of commit b in editor graph")?;
 
     let range = selector::StepRange {
-        child: b_selector,
-        parent: b_parent_selector,
+        child: b_selector.into(),
+        parent: b_parent_selector.into(),
     };
 
     editor.insert_range(a_selector, range, mutate::InsertSide::Above)?;
@@ -361,8 +361,8 @@ fn insert_multi_node_segment_below() -> Result<()> {
         .context("Failed to find parent of commit b in editor graph")?;
 
     let range = selector::StepRange {
-        child: b_selector,
-        parent: b_parent_selector,
+        child: b_selector.into(),
+        parent: b_parent_selector.into(),
     };
 
     editor.insert_range(a_selector, range, mutate::InsertSide::Below)?;
@@ -459,8 +459,8 @@ fn insert_single_node_segment_above_with_explicit_children() -> Result<()> {
         .context("Failed to find commit c in editor graph")?;
 
     let range = selector::StepRange {
-        child: a_selector,
-        parent: a_selector,
+        child: a_selector.into(),
+        parent: a_selector.into(),
     };
 
     editor.insert_range_into(
@@ -570,8 +570,8 @@ fn insert_single_node_segment_below_with_explicit_parents() -> Result<()> {
         .context("Failed to find commit c in editor graph")?;
 
     let range = selector::StepRange {
-        child: b_selector,
-        parent: b_selector,
+        child: b_selector.into(),
+        parent: b_selector.into(),
     };
 
     editor.insert_range_into(
@@ -668,8 +668,8 @@ fn insert_single_node_segment_below_can_append_reparented_parent() -> Result<()>
         .context("Failed to find commit c in editor graph")?;
 
     let range = selector::StepRange {
-        child: b_selector,
-        parent: b_selector,
+        child: b_selector.into(),
+        parent: b_selector.into(),
     };
 
     editor.insert_range_into(

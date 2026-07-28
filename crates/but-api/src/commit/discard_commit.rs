@@ -145,8 +145,10 @@ pub fn commit_discard_changes_only_with_perm(
     let (repo, mut ws, db) = ctx.workspace_mut_and_db_with_perm(perm)?;
     let editor = Editor::for_workspace(&ws, &mut meta, &repo)?;
 
-    let outcome =
-        but_workspace::commit::uncommit_changes(editor, commit_id, changes, context_lines)?;
+    let outcome = {
+        let commit = editor.select_commit(commit_id)?;
+        but_workspace::commit::uncommit_changes(editor, commit, changes, context_lines)?
+    };
     let workspace = WorkspaceState::from_successful_rebase_with_db(
         &mut ws,
         outcome.rebase,

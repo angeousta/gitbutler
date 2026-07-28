@@ -12,9 +12,7 @@ use but_core::{
 };
 use but_ctx::Context;
 use but_oplog::legacy::SnapshotDetails;
-use but_rebase::graph_rebase::{
-    Editor, SuccessfulRebase, mutate::InsertSide, selector::RelativeTo,
-};
+use but_rebase::graph_rebase::{Editor, SuccessfulRebase, mutate::InsertSide, selector::Anchor};
 use but_workspace::commit::{
     MoveChangesOutcome, SquashCommitsOutcome, squash_commits::MessageCombinationStrategy,
 };
@@ -267,8 +265,9 @@ where
         message: &BStr,
     ) -> anyhow::Result<CommitIdentifiers> {
         self.rebase(|editor, commit_mappings, _| {
+            let commit = editor.select_commit(commit_mappings.map(commit))?;
             let (rebase, edited_commit_selector) =
-                but_workspace::commit::reword(editor, commit_mappings.map(commit), message)?;
+                but_workspace::commit::reword(editor, commit, message)?;
             let new_commit = rebase.lookup_commit(edited_commit_selector)?;
             Ok((new_commit, rebase))
         })
@@ -299,12 +298,10 @@ where
             let but_workspace::commit::UncommitChangesOutcome {
                 rebase,
                 commit_selector,
-            } = but_workspace::commit::uncommit_changes(
-                editor,
-                commit_mappings.map(source),
-                changes,
-                context_lines,
-            )?;
+            } = {
+                let source = editor.select_commit(commit_mappings.map(source))?;
+                but_workspace::commit::uncommit_changes(editor, source, changes, context_lines)?
+            };
 
             let new_commit = rebase.lookup_commit(commit_selector)?;
             Ok((new_commit, rebase))
@@ -591,7 +588,7 @@ where
 
     pub fn create_commit(
         &mut self,
-        relative_to: RelativeTo,
+        relative_to: Anchor,
         side: InsertSide,
         changes: Vec<DiffSpec>,
         message: String,
@@ -599,8 +596,8 @@ where
         let context_lines = self.inner.context_lines;
         self.rebase(|editor, commit_mappings, _| {
             let relative_to = match relative_to {
-                RelativeTo::Commit(object_id) => RelativeTo::Commit(commit_mappings.map(object_id)),
-                RelativeTo::Reference(full_name) => RelativeTo::Reference(full_name),
+                Anchor::Commit(object_id) => Anchor::Commit(commit_mappings.map(object_id)),
+                other => other,
             };
 
             let but_workspace::commit::CommitCreateOutcome {
@@ -633,17 +630,17 @@ where
 
     pub fn insert_blank_commit(
         &mut self,
-        relative_to: RelativeTo,
+        relative_to: Anchor,
         side: InsertSide,
     ) -> anyhow::Result<CommitIdentifiers> {
         self.rebase(|editor, commit_mappings, _| {
             let relative_to = match relative_to {
-                RelativeTo::Commit(object_id) => RelativeTo::Commit(commit_mappings.map(object_id)),
-                RelativeTo::Reference(full_name) => RelativeTo::Reference(full_name),
+                Anchor::Commit(object_id) => Anchor::Commit(commit_mappings.map(object_id)),
+                other => other,
             };
 
             let (rebase, blank_commit_selector) =
-                but_workspace::commit::insert_blank_commit(editor, side, relative_to)?;
+                but_workspace::commit::insert_blank_commit(editor, relative_to, side)?;
             let new_commit = rebase.lookup_commit(blank_commit_selector)?;
 
             Ok((new_commit, rebase))
@@ -653,7 +650,7 @@ where
     pub fn move_commits(
         &mut self,
         subject_commit_ids: impl IntoIterator<Item = ObjectId>,
-        relative_to: RelativeTo,
+        relative_to: Anchor,
         side: InsertSide,
     ) -> anyhow::Result<()> {
         self.rebase(|editor, commit_mappings, _| {
@@ -661,8 +658,8 @@ where
                 .into_iter()
                 .map(|commit| commit_mappings.map(commit));
             let relative_to = match relative_to {
-                RelativeTo::Commit(object_id) => RelativeTo::Commit(commit_mappings.map(object_id)),
-                RelativeTo::Reference(full_name) => RelativeTo::Reference(full_name),
+                Anchor::Commit(object_id) => Anchor::Commit(commit_mappings.map(object_id)),
+                other => other,
             };
 
             let rebase =
@@ -683,13 +680,16 @@ where
                 rebase,
                 commit_selector,
                 rejected_specs,
-            } = but_workspace::commit::commit_amend(
-                editor,
-                commit_mappings.map(target),
-                changes,
-                context_lines,
-                but_workspace::commit::ChangeSource::Head,
-            )?;
+            } = {
+                let target = editor.select_commit(commit_mappings.map(target))?;
+                but_workspace::commit::commit_amend(
+                    editor,
+                    target,
+                    changes,
+                    context_lines,
+                    but_workspace::commit::ChangeSource::Head,
+                )?
+            };
 
             let new_commit = commit_selector
                 .map(|commit_selector| rebase.lookup_commit(commit_selector))
@@ -713,8 +713,8 @@ where
     ) -> anyhow::Result<CommitIdentifiers> {
         let context_lines = self.context_lines();
         self.rebase(|editor, commit_mappings, _| {
-            let source = commit_mappings.map(source);
-            let target = commit_mappings.map(target);
+            let source = editor.select_commit(commit_mappings.map(source))?;
+            let target = editor.select_commit(commit_mappings.map(target))?;
 
             let MoveChangesOutcome {
                 rebase,

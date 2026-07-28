@@ -1829,7 +1829,7 @@ fn repro_managed_empty_move_across_stacks_same_commit() -> anyhow::Result<()> {
     let outcome = but_workspace::commit::move_commits(
         Editor::create(ws.commit_graph(), ws.project_meta(), &mut meta, &repo)?,
         [b_commit],
-        but_rebase::graph_rebase::selector::RelativeTo::Commit(a_commit),
+        but_rebase::graph_rebase::selector::Anchor::Commit(a_commit),
         but_rebase::graph_rebase::mutate::InsertSide::Below,
     )?;
     let materialized = outcome.materialize()?;
@@ -1920,7 +1920,7 @@ fn repro_managed_chain_empty_never_names_the_bound() -> anyhow::Result<()> {
     let outcome = but_workspace::commit::move_commits(
         Editor::create(ws.commit_graph(), ws.project_meta(), &mut meta, &repo)?,
         [a_commit],
-        but_rebase::graph_rebase::selector::RelativeTo::Commit(b_commit),
+        but_rebase::graph_rebase::selector::Anchor::Commit(b_commit),
         but_rebase::graph_rebase::mutate::InsertSide::Below,
     )?;
     let materialized = outcome.materialize()?;

@@ -20,7 +20,8 @@ pub fn discard_commits<'meta, M: RefMetadata>(
             continue;
         }
         count += 1;
-        let (selector, _commit) = editor.find_selectable_commit(commit_id)?;
+        let (selector, _commit) =
+            editor.find_selectable_commit(editor.select_commit(commit_id)?)?;
         editor.remove_commit(selector)?;
     }
 

@@ -291,6 +291,16 @@ impl<M: RefMetadata> Editor<'_, M> {
     pub(crate) fn lookup_step(&self, selector: Selector) -> Result<Step> {
         Ok(self.graph.step_view(selector.id))
     }
+
+    /// Resolve `anchor` to the entry it addresses: a selector passes through, a commit id
+    /// or reference name is looked up in the graph — and fails here when absent.
+    pub fn resolve_anchor(&self, anchor: impl Into<selector::Anchor>) -> Result<Selector> {
+        Ok(match anchor.into() {
+            selector::Anchor::Commit(id) => self.select_commit(id)?.into(),
+            selector::Anchor::Reference(name) => self.select_reference(name.as_ref())?.into(),
+            selector::Anchor::Resolved(selector) => selector,
+        })
+    }
 }
 
 macro_rules! typed_lookups {
@@ -447,36 +457,6 @@ impl Step {
 
 pub(crate) use graph_editor::{EditorIndex, GraphEditor, PickIndex};
 
-/// Convert a structure to a selector for a particular editor.
-///
-/// This is the ANCHOR conversion: operations that position work relative to a location —
-/// a commit or a reference alike — take `impl ToSelector`, so "move this commit onto
-/// branch X" and "move this commit above commit Y" stay one call each.
-pub trait ToSelector {
-    /// Converts a given object into a selector. Calling `to_selector` on an
-    /// object asserts that the receiver was a object that is selectable in the
-    /// graph.
-    fn to_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<Selector>;
-}
-
-/// Convert a type to a commit selector. Operations that only make sense for a commit
-/// take `impl ToCommitSelector`, so handing them a reference is a compile error, not a
-/// runtime bail.
-pub trait ToCommitSelector {
-    /// Converts a given object into a commit selector, asserting that the
-    /// receiver has a selectable pick in the graph.
-    fn to_commit_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<CommitSelector>;
-}
-
-/// Convert a type to a reference selector. Operations that only make sense for a
-/// reference take `impl ToReferenceSelector` — the reference-side twin of
-/// [`ToCommitSelector`].
-pub trait ToReferenceSelector {
-    /// Converts a given object into a reference selector, asserting that the
-    /// receiver has a selectable reference in the graph.
-    fn to_reference_selector(&self, editor: &Editor<impl RefMetadata>) -> Result<RefSelector>;
-}
-
 /// Points to an entry in the rebase editor — a commit or a reference, the caller not
 /// needing to know which. This is the ANCHOR type: what `insert`/`move` position against.
 ///
@@ -512,36 +492,6 @@ impl From<CommitSelector> for Selector {
 impl From<RefSelector> for Selector {
     fn from(value: RefSelector) -> Self {
         value.inner
-    }
-}
-
-impl ToSelector for Selector {
-    fn to_selector(&self, _: &Editor<impl RefMetadata>) -> Result<Selector> {
-        Ok(*self)
-    }
-}
-
-impl ToSelector for CommitSelector {
-    fn to_selector(&self, _: &Editor<impl RefMetadata>) -> Result<Selector> {
-        Ok(self.inner)
-    }
-}
-
-impl ToCommitSelector for CommitSelector {
-    fn to_commit_selector(&self, _: &Editor<impl RefMetadata>) -> Result<CommitSelector> {
-        Ok(*self)
-    }
-}
-
-impl ToSelector for RefSelector {
-    fn to_selector(&self, _: &Editor<impl RefMetadata>) -> Result<Selector> {
-        Ok(self.inner)
-    }
-}
-
-impl ToReferenceSelector for RefSelector {
-    fn to_reference_selector(&self, _: &Editor<impl RefMetadata>) -> Result<RefSelector> {
-        Ok(*self)
     }
 }
 

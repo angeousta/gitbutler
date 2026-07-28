@@ -1,5 +1,5 @@
 use bstr::ByteSlice;
-use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::RelativeTo};
+use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::Anchor};
 use but_testsupport::{graph_workspace, visualize_commit_graph_all};
 use snapbox::prelude::*;
 
@@ -68,7 +68,7 @@ fn move_top_commit_to_top_of_another_stack() -> anyhow::Result<()> {
     let rebase = but_workspace::commit::move_commits(
         editor,
         [c_commit],
-        RelativeTo::Commit(a_commit),
+        Anchor::Commit(a_commit),
         InsertSide::Above,
     )?;
 
@@ -177,7 +177,7 @@ fn move_bottom_commit_to_top_of_another_stack() -> anyhow::Result<()> {
     let rebase = but_workspace::commit::move_commits(
         editor,
         [b_commit],
-        RelativeTo::Commit(a_commit),
+        Anchor::Commit(a_commit),
         InsertSide::Above,
     )?;
 
@@ -288,7 +288,7 @@ fn move_top_commit_to_bottom_of_another_stack() -> anyhow::Result<()> {
     let rebase = but_workspace::commit::move_commits(
         editor,
         [c_commit],
-        RelativeTo::Commit(a_commit),
+        Anchor::Commit(a_commit),
         InsertSide::Below,
     )?;
 
@@ -397,7 +397,7 @@ fn move_bottom_commit_to_bottom_of_another_stack() -> anyhow::Result<()> {
     let rebase = but_workspace::commit::move_commits(
         editor,
         [b_commit],
-        RelativeTo::Commit(a_commit),
+        Anchor::Commit(a_commit),
         InsertSide::Below,
     )?;
 
@@ -507,7 +507,7 @@ fn move_single_commit_to_the_top_of_another_branch() -> anyhow::Result<()> {
     let rebase = but_workspace::commit::move_commits(
         editor,
         [a_commit],
-        RelativeTo::Commit(c_commit),
+        Anchor::Commit(c_commit),
         InsertSide::Above,
     )?;
 
@@ -608,7 +608,7 @@ fn move_single_commit_to_the_bottom_of_another_branch() -> anyhow::Result<()> {
     let rebase = but_workspace::commit::move_commits(
         editor,
         [a_commit],
-        RelativeTo::Commit(b_commit),
+        Anchor::Commit(b_commit),
         InsertSide::Below,
     )?;
 
@@ -708,7 +708,7 @@ fn move_commit_to_empty_branch() -> anyhow::Result<()> {
     let rebase = but_workspace::commit::move_commits(
         editor,
         [a_commit],
-        RelativeTo::Reference("refs/heads/B".try_into()?),
+        Anchor::Reference("refs/heads/B".try_into()?),
         InsertSide::Below,
     )?;
 
@@ -788,7 +788,7 @@ fn move_commit_in_non_managed_workspace() -> anyhow::Result<()> {
     let rebase = but_workspace::commit::move_commits(
         editor,
         [three_commit],
-        RelativeTo::Reference("refs/heads/two".try_into()?),
+        Anchor::Reference("refs/heads/two".try_into()?),
         InsertSide::Below,
     )?;
 
@@ -884,7 +884,7 @@ fn reorder_merge_commit_above_keeps_child_commits_visible() -> anyhow::Result<()
     let rebase = but_workspace::commit::move_commits(
         editor,
         [merge_commit],
-        RelativeTo::Commit(c1_commit),
+        Anchor::Commit(c1_commit),
         InsertSide::Above,
     )?;
 
@@ -967,7 +967,7 @@ fn reorder_merge_commit_below_keeps_child_commits_visible() -> anyhow::Result<()
     let rebase = but_workspace::commit::move_commits(
         editor,
         [merge_commit],
-        RelativeTo::Commit(main_commit),
+        Anchor::Commit(main_commit),
         InsertSide::Below,
     )?;
 
@@ -1042,7 +1042,7 @@ fn reorder_commit_in_non_managed_workspace() -> anyhow::Result<()> {
     let rebase = but_workspace::commit::move_commits(
         editor,
         [three_commit],
-        RelativeTo::Commit(two_commit),
+        Anchor::Commit(two_commit),
         InsertSide::Below,
     )?;
 
@@ -1123,7 +1123,7 @@ fn move_above_keeps_base_slot_display_order() -> anyhow::Result<()> {
     but_workspace::commit::move_commits(
         editor,
         [a_commit],
-        RelativeTo::Commit(b_commit),
+        Anchor::Commit(b_commit),
         InsertSide::Below,
     )?
     .materialize()?;
@@ -1136,7 +1136,7 @@ fn move_above_keeps_base_slot_display_order() -> anyhow::Result<()> {
     but_workspace::commit::move_commits(
         editor,
         [a_commit],
-        RelativeTo::Commit(c_tip),
+        Anchor::Commit(c_tip),
         InsertSide::Above,
     )?
     .materialize()?;
@@ -1213,7 +1213,7 @@ fn move_mixed_main_and_worktree_commits_to_another_worktree() -> anyhow::Result<
     but_workspace::commit::move_commits(
         editor,
         [main, feat],
-        RelativeTo::Reference("refs/heads/other".try_into()?),
+        Anchor::Reference("refs/heads/other".try_into()?),
         InsertSide::Below,
     )?
     .materialize()?;

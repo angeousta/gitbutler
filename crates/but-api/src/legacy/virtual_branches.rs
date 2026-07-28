@@ -11,7 +11,7 @@ use but_core::{
 use but_ctx::Context;
 use but_error::bail_precondition;
 use but_oplog::legacy::{OperationKind, SnapshotDetails, Trailer};
-use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::RelativeToRef};
+use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::Anchor};
 use but_workspace::branch::unapply::WorkspaceDisposition;
 use but_workspace::legacy::ui::{StackEntryNoOpt, StackHeadInfo};
 use gitbutler_branch::{BranchCreateRequest, BranchUpdateRequest};
@@ -662,7 +662,7 @@ fn commit_assigned_diffspec(
     let outcome = but_workspace::commit::commit_create(
         editor,
         assigned_diffspec,
-        RelativeToRef::Reference(branch),
+        Anchor::Reference(branch.to_owned()),
         InsertSide::Below,
         "WIP Assignments",
         ctx.settings.context_lines,

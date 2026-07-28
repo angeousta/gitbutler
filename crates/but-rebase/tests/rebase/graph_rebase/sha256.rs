@@ -48,7 +48,8 @@ Sha256
     let mut editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut *meta, &repo)?;
 
     let merge_id = editor.repo().rev_parse_single("HEAD~")?.detach();
-    let (selector, mut merge_obj) = editor.find_selectable_commit(merge_id)?;
+    let (selector, mut merge_obj) =
+        editor.find_selectable_commit(editor.select_commit(merge_id)?)?;
     merge_obj.message = "Commit below the merge commit in SHA-256".into();
     merge_obj.parents = vec![].into();
     let new_commit = editor.new_commit(merge_obj, DateMode::CommitterKeepAuthorKeep)?;
@@ -142,7 +143,7 @@ Sha256
 
     let a = editor.repo().rev_parse_single("A")?.detach();
     let (a_selector, mut a_obj) = editor
-        .find_selectable_commit(a)
+        .find_selectable_commit(editor.select_commit(a)?)
         .context("failed to select branch A commit")?;
     a_obj.message = "A: SHA-256 reworded".into();
     let a_new = editor.new_commit(a_obj, DateMode::CommitterKeepAuthorKeep)?;
@@ -236,8 +237,9 @@ Sha256
     let a = editor.repo().rev_parse_single("A")?.detach();
     let b_refname = editor.repo().find_reference("B")?.inner.name;
 
-    let (inner_merge_selector, _) = editor.find_selectable_commit(inner_merge)?;
-    let (a_selector, _) = editor.find_selectable_commit(a)?;
+    let (inner_merge_selector, _) =
+        editor.find_selectable_commit(editor.select_commit(inner_merge)?)?;
+    let (a_selector, _) = editor.find_selectable_commit(editor.select_commit(a)?)?;
     let b_ref_selector = editor.select_reference(b_refname.as_ref())?;
     let (b_selector, _) = editor.find_reference_target(b_ref_selector)?;
 

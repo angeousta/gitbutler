@@ -3,7 +3,7 @@
 use anyhow::{Result, bail};
 use but_core::{RefMetadata, RepositoryExt};
 use but_rebase::graph_rebase::{
-    CommitSelector, Editor, Pick, SelectorKind, SuccessfulRebase, ToCommitSelector,
+    CommitSelector, Editor, Pick, SelectorKind, SuccessfulRebase,
     merge_commit_changes::MergeCommitChangesOutcome,
 };
 
@@ -128,10 +128,10 @@ but_schemars::register_sdk_type!(MessageCombinationStrategy);
 /// Subject messages are appended in the order they are provided, with at least
 /// one blank line between non-empty message blocks.
 ///
-pub fn squash_commits<'meta, M: RefMetadata, S: ToCommitSelector, T: ToCommitSelector>(
+pub fn squash_commits<'meta, M: RefMetadata>(
     editor: Editor<'meta, M>,
-    subjects: Vec<S>,
-    target_commit: T,
+    subjects: Vec<gix::ObjectId>,
+    target_commit: gix::ObjectId,
     how_to_combine_messages: MessageCombinationStrategy,
 ) -> Result<SquashCommitsOutcome<'meta, M>> {
     let mut seen_subjects = std::collections::HashSet::with_capacity(subjects.len());
@@ -141,11 +141,11 @@ pub fn squash_commits<'meta, M: RefMetadata, S: ToCommitSelector, T: ToCommitSel
     }
 
     let (target_commit_selector, target_commit_obj) =
-        editor.find_selectable_commit(target_commit)?;
+        editor.find_selectable_commit(editor.select_commit(target_commit)?)?;
 
     let mut subject_selectors = Vec::with_capacity(subjects.len());
     for subject_commit in subjects {
-        let (subject_commit_selector, _) = editor.find_selectable_commit(subject_commit)?;
+        let subject_commit_selector = editor.select_commit(subject_commit)?;
         if subject_commit_selector == target_commit_selector {
             bail!("Cannot squash a commit into itself")
         }

@@ -323,7 +323,7 @@ pub(crate) fn integration_steps_into_segment_nodes<M: RefMetadata>(
     editor: &mut Editor<'_, M>,
     ref_name: &gix::refs::FullNameRef,
     steps: &[PreparedIntegrationStep],
-) -> Result<StepRange<Selector, Selector>> {
+) -> Result<StepRange> {
     // Step 1: We interpret the integration steps and transform them into graph steps disconnected from their parents.
     // We disconnect them in order to be able to allow for reordering.
     let segment_steps = integration_steps_to_segment_steps_for_editor(editor, ref_name, steps)?;
@@ -421,8 +421,8 @@ fn existing_or_new_pick<M: RefMetadata>(
         let parents_to_disconnect = determine_parent_selector(editor, existing.into())?;
         editor.disconnect_range_from(
             StepRange {
-                child: existing,
-                parent: existing,
+                child: existing.into(),
+                parent: existing.into(),
             },
             SelectorSet::None,
             parents_to_disconnect,

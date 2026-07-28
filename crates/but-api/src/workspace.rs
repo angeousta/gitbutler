@@ -15,7 +15,7 @@ use but_core::{
 use but_error::AnyhowContextExt as _;
 use but_forge::ForgeReview;
 use but_oplog::legacy::{OperationKind, SnapshotDetails};
-use but_rebase::graph_rebase::selector::RelativeTo;
+use but_rebase::graph_rebase::selector::Anchor;
 use but_serde::BStringForFrontend;
 use but_workspace::{
     BottomUpdate, BottomUpdateKind, IntegrateUpstreamOutcome, ReviewIntegrationHint,
@@ -360,8 +360,8 @@ pub fn rebase_stack_bottoms(head_info: &but_workspace::RefInfo) -> Vec<BottomUpd
         .filter_map(|stack| {
             let segment = stack.segments.last()?;
             let selector = match segment.commits.last() {
-                Some(commit) => RelativeTo::Commit(commit.id),
-                None => RelativeTo::Reference(segment.ref_info.as_ref()?.ref_name.clone()),
+                Some(commit) => Anchor::Commit(commit.id),
+                None => Anchor::Reference(segment.ref_info.as_ref()?.ref_name.clone()),
             };
             Some(BottomUpdate {
                 kind: BottomUpdateKind::Rebase,

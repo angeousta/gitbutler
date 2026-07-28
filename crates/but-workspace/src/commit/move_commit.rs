@@ -3,9 +3,9 @@
 use anyhow::bail;
 use but_core::RefMetadata;
 use but_rebase::graph_rebase::{
-    Editor, SuccessfulRebase, ToCommitSelector, ToSelector,
+    CommitSelector, Editor, SuccessfulRebase,
     mutate::{InsertSide, Reconnect},
-    selector::{RelativeTo, SelectorSet, StepRange},
+    selector::{Anchor, SelectorSet, StepRange},
 };
 
 use crate::graph_manipulation::determine_parent_selector;
@@ -18,7 +18,7 @@ use crate::graph_manipulation::determine_parent_selector;
 pub fn move_commits<'meta, M: RefMetadata>(
     editor: Editor<'meta, M>,
     subject_commit_ids: impl IntoIterator<Item = gix::ObjectId>,
-    relative_to: RelativeTo,
+    relative_to: Anchor,
     side: InsertSide,
 ) -> anyhow::Result<SuccessfulRebase<'meta, M>> {
     let subject_commit_ids = subject_commit_ids.into_iter().collect::<Vec<_>>();
@@ -26,28 +26,21 @@ pub fn move_commits<'meta, M: RefMetadata>(
         bail!("No commits were provided to move")
     }
 
-    let ordered_selectors = editor.order_commit_selectors_by_parentage(subject_commit_ids)?;
-    let mut ordered_ids = ordered_selectors
-        .iter()
-        .map(|selector| editor.lookup_pick(*selector))
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let subjects = editor.select_commits(subject_commit_ids)?;
+    let mut ordered = editor.order_commit_selectors_by_parentage(subjects)?;
+    if matches!(side, InsertSide::Above) {
+        ordered.reverse();
+    }
 
-    let ordered_ids = if matches!(side, InsertSide::Above) {
-        ordered_ids.reverse();
-        ordered_ids
-    } else {
-        ordered_ids
-    };
-
-    let mut subjects = ordered_ids.into_iter();
+    let mut subjects = ordered.into_iter();
     let first_subject = subjects
         .next()
         .expect("non-empty commit list always has a first subject");
 
     let mut editor = move_one(editor, first_subject, relative_to.clone(), side)?;
 
-    for subject_id in subjects {
-        editor = move_one(editor, subject_id, relative_to.clone(), side)?;
+    for subject in subjects {
+        editor = move_one(editor, subject, relative_to.clone(), side)?;
     }
 
     editor.rebase()
@@ -58,20 +51,19 @@ pub fn move_commits<'meta, M: RefMetadata>(
 /// driver above can queue several moves into one rebase.
 fn move_one<'meta, M: RefMetadata>(
     mut editor: Editor<'meta, M>,
-    subject_commit: impl ToCommitSelector,
-    anchor: impl ToSelector,
+    subject_commit: CommitSelector,
+    anchor: Anchor,
     side: InsertSide,
 ) -> anyhow::Result<Editor<'meta, M>> {
-    let (subject_commit_selector, _) = editor.find_selectable_commit(subject_commit)?;
-
+    let subject = but_rebase::graph_rebase::Selector::from(subject_commit);
     let commit_range = StepRange {
-        child: subject_commit_selector,
-        parent: subject_commit_selector,
+        child: subject,
+        parent: subject,
     };
 
-    let parent_to_disconnect = determine_parent_selector(&editor, subject_commit_selector.into())?;
+    let parent_to_disconnect = determine_parent_selector(&editor, subject)?;
     editor.disconnect_range_from(
-        commit_range.clone(),
+        commit_range,
         SelectorSet::All,
         parent_to_disconnect,
         Reconnect::Heal,

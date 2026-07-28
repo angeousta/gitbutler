@@ -7,7 +7,7 @@ use gix::prelude::ObjectIdExt;
 
 use crate::{
     commit::{DateMode, create},
-    graph_rebase::{CommitSelector, Editor, ToCommitSelector, ToReferenceSelector},
+    graph_rebase::{CommitSelector, Editor, RefSelector},
 };
 
 impl<M: RefMetadata> Editor<'_, M> {
@@ -69,9 +69,8 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// Returns the normalized selector and the found commit.
     pub fn find_selectable_commit(
         &self,
-        selector: impl ToCommitSelector,
+        selector: CommitSelector,
     ) -> Result<(CommitSelector, but_core::CommitOwned)> {
-        let selector = selector.to_commit_selector(self)?;
         let Some(id) = self.graph.commit_id(selector.inner.id) else {
             bail!("BUG: Expected pick step from commit selector. This should never happen");
         };
@@ -81,10 +80,8 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// Finds the first pick parent of a reference
     pub fn find_reference_target(
         &self,
-        selector: impl ToReferenceSelector,
+        selector: RefSelector,
     ) -> Result<(CommitSelector, but_core::CommitOwned)> {
-        let selector = selector.to_reference_selector(self)?;
-
         let first_parent =
             crate::graph_rebase::positions::resolve_to_pick(&self.graph, selector.inner.id)
                 .context("Failed to find a parent for selected reference in the commit graph.")?;

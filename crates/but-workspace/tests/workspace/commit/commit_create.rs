@@ -1,6 +1,6 @@
 use anyhow::Result;
 use but_core::DiffSpec;
-use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::RelativeToRef};
+use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::Anchor};
 use but_workspace::commit::{ChangeSource, commit_create};
 
 use crate::ref_info::with_workspace_commit::utils::named_writable_scenario_with_description_and_graph as writable_scenario;
@@ -28,7 +28,7 @@ fn commit_above_commit() -> Result<()> {
     let outcome = commit_create(
         editor,
         worktree_changes_as_specs(&repo)?,
-        RelativeToRef::Commit(two_id),
+        Anchor::Commit(two_id),
         InsertSide::Above,
         "insert above commit",
         0,
@@ -75,7 +75,7 @@ fn commit_below_commit() -> Result<()> {
     let outcome = commit_create(
         editor,
         worktree_changes_as_specs(&repo)?,
-        RelativeToRef::Commit(two_id),
+        Anchor::Commit(two_id),
         InsertSide::Below,
         "insert below commit",
         0,
@@ -116,7 +116,7 @@ fn commit_above_reference() -> Result<()> {
     let outcome = commit_create(
         editor,
         worktree_changes_as_specs(&repo)?,
-        RelativeToRef::Reference(reference.name()),
+        Anchor::Reference(reference.name().to_owned()),
         InsertSide::Above,
         "insert above reference",
         0,
@@ -168,7 +168,7 @@ fn commit_below_merge_commit_uses_first_parent() -> Result<()> {
     let outcome = commit_create(
         editor,
         worktree_changes_as_specs(&repo)?,
-        RelativeToRef::Commit(merge_id),
+        Anchor::Commit(merge_id),
         InsertSide::Below,
         "insert below merge",
         0,
@@ -211,7 +211,7 @@ fn commit_all_rejected_is_noop() -> Result<()> {
             path: "does-not-exist".into(),
             hunk_headers: vec![],
         }],
-        RelativeToRef::Commit(two_id),
+        Anchor::Commit(two_id),
         InsertSide::Above,
         "no-op commit",
         0,

@@ -6,7 +6,7 @@ use but_core::{RepositoryExt, ref_metadata::StackId};
 use but_ctx::{Context, ThreadSafeContext};
 use but_rebase::{
     RebaseOutput,
-    graph_rebase::{Editor, mutate::InsertSide, selector::RelativeToRef},
+    graph_rebase::{Editor, mutate::InsertSide, selector::Anchor},
 };
 use but_workspace::{
     commit_engine,
@@ -355,7 +355,7 @@ pub fn stash_into_branch(
         } = but_workspace::commit::commit_create(
             editor,
             worktree_changes,
-            RelativeToRef::Reference(full_ref_name.as_ref()),
+            Anchor::Reference(full_ref_name.clone()),
             InsertSide::Below,
             "Mo-Stashed changes",
             ctx.settings.context_lines,

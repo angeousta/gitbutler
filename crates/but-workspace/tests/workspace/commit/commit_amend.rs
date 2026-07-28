@@ -49,9 +49,10 @@ fn amend_commit_smoke_test() -> Result<()> {
     )?;
 
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
+    let subject = editor.select_commit(two_id)?;
     let outcome = commit_amend(
         editor,
-        two_id,
+        subject,
         worktree_changes_as_specs(&repo)?,
         0,
         ChangeSource::Head,
@@ -104,9 +105,10 @@ fn amend_into_earlier_commit_leaves_no_uncommitted_changes() -> Result<()> {
 
     let context_lines = 0;
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut meta, &repo)?;
+    let subject = editor.select_commit(save_1_id)?;
     let outcome = commit_amend(
         editor,
-        save_1_id,
+        subject,
         worktree_changes_as_specs_with_hunks(&repo, context_lines)?,
         context_lines,
         ChangeSource::Head,
@@ -180,7 +182,10 @@ fn amend_with_two_stacks_preserves_uncommitted_deletions() -> Result<()> {
     let a_commit_id = repo.rev_parse_single("A")?.detach();
 
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut meta, &repo)?;
-    let outcome = commit_amend(editor, a_commit_id, a_file_specs, 0, ChangeSource::Head)?;
+    let outcome = {
+        let subject = editor.select_commit(a_commit_id)?;
+        commit_amend(editor, subject, a_file_specs, 0, ChangeSource::Head)?
+    };
 
     assert!(outcome.rejected_specs.is_empty());
     let _materialized = outcome.rebase.materialize()?;
@@ -295,9 +300,10 @@ mod from_worktree {
         let f1_id = repo.rev_parse_single("feat")?.detach();
 
         // Only the tracked modification - the untracked file must survive.
+        let subject = editor.select_commit(f1_id)?;
         let outcome = commit_amend(
             editor,
-            f1_id,
+            subject,
             whole_file_spec("a-file"),
             0,
             ChangeSource::Worktree {
@@ -365,9 +371,10 @@ mod from_worktree {
             ..Default::default()
         };
 
+        let subject = editor.select_commit(repo.rev_parse_single("feat")?.detach())?;
         let outcome = commit_amend(
             editor,
-            repo.rev_parse_single("feat")?.detach(),
+            subject,
             vec![selected],
             0,
             ChangeSource::Worktree {
@@ -435,9 +442,10 @@ mod from_worktree {
 
         // The untracked addition applies cleanly onto a commit outside the
         // worktree's history.
+        let subject = editor.select_commit(m1_id)?;
         let outcome = commit_amend(
             editor,
-            m1_id,
+            subject,
             whole_file_spec("new-file"),
             0,
             ChangeSource::Worktree {
@@ -495,9 +503,10 @@ mod from_worktree {
         // it, so it is never forced mutable. Amending into it used to write the
         // amended commit and report success while no ref ever adopted it.
         let d1_id = detached_tip(&repo)?;
+        let subject = editor.select_commit(d1_id)?;
         let err = commit_amend(
             editor,
-            d1_id,
+            subject,
             whole_file_spec("a-file"),
             0,
             ChangeSource::Worktree {
@@ -522,9 +531,10 @@ mod from_worktree {
         let f1_id = repo.rev_parse_single("feat")?.detach();
         let m1_id = repo.head_id()?.detach();
 
+        let subject = editor.select_commit(f1_id)?;
         let err = commit_amend(
             editor,
-            f1_id,
+            subject,
             whole_file_spec("a-file"),
             0,
             ChangeSource::Worktree {
@@ -558,9 +568,7 @@ mod from_worktree {
         let outcome = commit_create(
             editor,
             whole_file_spec("a-file"),
-            but_rebase::graph_rebase::selector::RelativeTo::Reference(
-                "refs/heads/feat".try_into()?,
-            ),
+            but_rebase::graph_rebase::selector::Anchor::Reference("refs/heads/feat".try_into()?),
             InsertSide::Below,
             "F2",
             0,

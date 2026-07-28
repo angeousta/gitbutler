@@ -1,5 +1,5 @@
 use but_core::Commit;
-use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::RelativeTo};
+use but_rebase::graph_rebase::{Editor, mutate::InsertSide, selector::Anchor};
 use but_testsupport::visualize_commit_graph_all;
 use gix::prelude::ObjectIdExt as _;
 use snapbox::IntoData;
@@ -33,7 +33,7 @@ fn insert_below_commit() -> anyhow::Result<()> {
     but_workspace::commit::cherry_pick_commits(
         editor,
         [one],
-        RelativeTo::Commit(two),
+        Anchor::Commit(two),
         InsertSide::Below,
     )?
     .0
@@ -82,7 +82,7 @@ fn insert_above_commit() -> anyhow::Result<()> {
     but_workspace::commit::cherry_pick_commits(
         editor,
         [one],
-        RelativeTo::Commit(two),
+        Anchor::Commit(two),
         InsertSide::Above,
     )?
     .0
@@ -129,7 +129,7 @@ fn insert_below_reference() -> anyhow::Result<()> {
     but_workspace::commit::cherry_pick_commits(
         editor,
         [one],
-        RelativeTo::Reference(two_ref),
+        Anchor::Reference(two_ref),
         InsertSide::Below,
     )?
     .0
@@ -182,7 +182,7 @@ fn sources_are_applied_in_the_order_given() -> anyhow::Result<()> {
     let (rebase, _) = but_workspace::commit::cherry_pick_commits(
         editor,
         [b, c],
-        RelativeTo::Reference(a_ref),
+        Anchor::Reference(a_ref),
         InsertSide::Below,
     )?;
     rebase.materialize()?;
@@ -239,7 +239,7 @@ fn sources_are_deduped() -> anyhow::Result<()> {
     let (rebase, inserted_selectors) = but_workspace::commit::cherry_pick_commits(
         editor,
         [b, b],
-        RelativeTo::Reference(a_ref),
+        Anchor::Reference(a_ref),
         InsertSide::Below,
     )?;
 
@@ -286,7 +286,7 @@ fn copies_get_new_change_ids() -> anyhow::Result<()> {
     let (rebase, inserted_selectors) = but_workspace::commit::cherry_pick_commits(
         editor,
         [source],
-        RelativeTo::Reference(target_ref),
+        Anchor::Reference(target_ref),
         InsertSide::Below,
     )?;
     let copy = rebase.lookup_pick(inserted_selectors[0])?;
@@ -318,7 +318,7 @@ fn copies_commit_contents() -> anyhow::Result<()> {
     let (rebase, inserted_selectors) = but_workspace::commit::cherry_pick_commits(
         editor,
         [source],
-        RelativeTo::Reference(target_ref),
+        Anchor::Reference(target_ref),
         InsertSide::Below,
     )?;
     let copy = rebase.lookup_pick(inserted_selectors[0])?;
@@ -364,7 +364,7 @@ fn rebased_children_keep_contents() -> anyhow::Result<()> {
     but_workspace::commit::cherry_pick_commits(
         editor,
         [source],
-        RelativeTo::Commit(target),
+        Anchor::Commit(target),
         InsertSide::Below,
     )?
     .0

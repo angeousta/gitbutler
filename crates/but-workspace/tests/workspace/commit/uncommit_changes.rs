@@ -138,7 +138,10 @@ e0495e9
 
     // Uncommit three.txt from commit three
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
-    let outcome = uncommit_changes(editor, three_id, vec![diff_spec_for_file("three.txt")], 0)?;
+    let outcome = {
+        let subject = editor.select_commit(three_id)?;
+        uncommit_changes(editor, subject, vec![diff_spec_for_file("three.txt")], 0)?
+    };
 
     let materialized = outcome.rebase.materialize()?;
     let new_commit_id = materialized.lookup_pick(outcome.commit_selector)?;
@@ -201,7 +204,10 @@ aac5238
 
     // Uncommit two.txt from commit two
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
-    let outcome = uncommit_changes(editor, two_id, vec![diff_spec_for_file("two.txt")], 0)?;
+    let outcome = {
+        let subject = editor.select_commit(two_id)?;
+        uncommit_changes(editor, subject, vec![diff_spec_for_file("two.txt")], 0)?
+    };
 
     let materialized = outcome.rebase.materialize()?;
     let new_commit_id = materialized.lookup_pick(outcome.commit_selector)?;
@@ -278,7 +284,10 @@ fn uncommit_file_from_root_commit() -> Result<()> {
 
     // Uncommit one.txt from commit one (the root commit)
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
-    let outcome = uncommit_changes(editor, one_id, vec![diff_spec_for_file("one.txt")], 0)?;
+    let outcome = {
+        let subject = editor.select_commit(one_id)?;
+        uncommit_changes(editor, subject, vec![diff_spec_for_file("one.txt")], 0)?
+    };
 
     let materialized = outcome.rebase.materialize()?;
     let new_commit_id = materialized.lookup_pick(outcome.commit_selector)?;
@@ -319,9 +328,10 @@ fn error_when_changes_not_found() -> Result<()> {
 
     // Try to uncommit a file that doesn't exist in source commit
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
+    let subject = editor.select_commit(three_id)?;
     let result = uncommit_changes(
         editor,
-        three_id,
+        subject,
         vec![diff_spec_for_file("nonexistent.txt")],
         0,
     );
@@ -355,7 +365,10 @@ fn uncommit_empty_changes_is_noop() -> Result<()> {
 
     // Uncommit with empty changes should effectively be a no-op rebase
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
-    let outcome = uncommit_changes(editor, three_id, Vec::<DiffSpec>::new(), 0)?;
+    let outcome = {
+        let subject = editor.select_commit(three_id)?;
+        uncommit_changes(editor, subject, Vec::<DiffSpec>::new(), 0)?
+    };
 
     outcome.rebase.materialize()?;
 

@@ -22,9 +22,12 @@ fn reword_head_commit() -> Result<()> {
     let head_tree = repo.head_tree_id()?;
     let id = repo.rev_parse_single("three")?;
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
-    reword(editor, id.detach(), b"New name".into())?
-        .0
-        .materialize()?;
+    {
+        let subject = editor.select_commit(id.detach())?;
+        reword(editor, subject, b"New name".into())?
+    }
+    .0
+    .materialize()?;
 
     snapbox::assert_data_eq!(
         visualize_commit_graph_all(&repo)?,
@@ -58,9 +61,12 @@ fn reword_middle_commit() -> Result<()> {
     let head_tree = repo.head_tree_id()?;
     let id = repo.rev_parse_single("two")?;
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
-    reword(editor, id.detach(), b"New name".into())?
-        .0
-        .materialize()?;
+    {
+        let subject = editor.select_commit(id.detach())?;
+        reword(editor, subject, b"New name".into())?
+    }
+    .0
+    .materialize()?;
 
     snapbox::assert_data_eq!(
         visualize_commit_graph_all(&repo)?,
@@ -96,9 +102,12 @@ fn reword_base_commit() -> Result<()> {
     let head_tree = repo.head_tree_id()?;
     let id = repo.rev_parse_single("one")?;
     let editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut _meta, &repo)?;
-    reword(editor, id.detach(), b"New name".into())?
-        .0
-        .materialize()?;
+    {
+        let subject = editor.select_commit(id.detach())?;
+        reword(editor, subject, b"New name".into())?
+    }
+    .0
+    .materialize()?;
 
     // We end up with two divergent histories here. This is to be expected if we
     // rewrite the very bottom commit in a repository.

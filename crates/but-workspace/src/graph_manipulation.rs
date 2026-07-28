@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use but_core::RefMetadata;
 use but_graph::workspace::{Segment, SegmentStack};
 use but_rebase::graph_rebase::{
-    Editor, Pick, Selector, SelectorKind, ToSelector,
+    Editor, Pick, Selector, SelectorKind,
     mutate::Reconnect,
     selector::{SelectorSet, SomeSelectors, StepRange},
 };
@@ -13,7 +13,7 @@ use std::collections::HashSet;
 /// Payload containing information about how to disconnect a segment in the graph.
 pub struct DisconnectParameters {
     /// The bounds of the segment to disconnect.
-    pub(crate) range: StepRange<Selector, Selector>,
+    pub(crate) range: StepRange,
     /// The children of the child-most segment bound to disconnect.
     pub(crate) children_to_disconnect: SelectorSet,
     /// The parents of the parent-most segment bound to disconnect.
@@ -235,7 +235,7 @@ pub(crate) fn selected_edges_from_set<M: RefMetadata>(
         SelectorSet::Some(some_selectors) => {
             let mut selected = Vec::new();
             for selector in some_selectors.as_slice() {
-                let selector = selector.to_selector(editor)?;
+                let selector = editor.resolve_anchor(selector.clone())?;
                 let Some((_, order)) = available
                     .iter()
                     .find(|(candidate, _)| *candidate == selector)
@@ -270,7 +270,7 @@ pub(crate) fn selected_edges_from_set<M: RefMetadata>(
 /// reattached to the rebuilt segment.
 pub(crate) fn connect_segment_to_edges<M: RefMetadata>(
     editor: &mut Editor<'_, M>,
-    range: StepRange<Selector, Selector>,
+    range: StepRange,
     children: &[(Selector, usize)],
     parents: &[(Selector, usize)],
 ) -> Result<()> {

@@ -49,6 +49,7 @@ pub(crate) fn commit_amend_only_impl(
     let mut meta = ctx.meta()?;
     let (repo, mut ws, db) = ctx.workspace_mut_and_db_with_perm(perm)?;
     let editor = Editor::for_workspace(&ws, &mut meta, &repo)?;
+    let commit = editor.select_commit(commit_id)?;
 
     let but_workspace::commit::CommitAmendOutcome {
         rebase,
@@ -56,7 +57,7 @@ pub(crate) fn commit_amend_only_impl(
         rejected_specs,
     } = but_workspace::commit::commit_amend(
         editor,
-        commit_id,
+        commit,
         changes,
         context_lines,
         worktree

@@ -357,7 +357,7 @@ pub fn create_commit(
         but_workspace::commit::commit_create(
             editor,
             file_changes,
-            but_rebase::graph_rebase::selector::RelativeToRef::Reference(full_ref_name.as_ref()),
+            but_rebase::graph_rebase::selector::Anchor::Reference(full_ref_name.clone()),
             but_rebase::graph_rebase::mutate::InsertSide::Below,
             message,
             ctx.settings.context_lines,

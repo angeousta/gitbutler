@@ -7,7 +7,8 @@ use but_core::RefMetadata;
 
 use crate::graph_rebase::graph_editor::PickIndex;
 use crate::graph_rebase::mutate::node_entry;
-use crate::graph_rebase::{Editor, EditorIndex, GraphEditor, Selector, ToSelector, positions};
+use crate::graph_rebase::selector::Anchor;
+use crate::graph_rebase::{Editor, EditorIndex, GraphEditor, Selector, positions};
 
 /// How far `a` is ahead of and behind `b`, counted in commits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,8 +93,8 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// Returns all direct children of `target` together with their edge order.
     ///
     /// Children are represented as incoming edges into `target` in the editor graph.
-    pub fn direct_children(&self, target: impl ToSelector) -> Result<Vec<(Selector, usize)>> {
-        let target = target.to_selector(self)?;
+    pub fn direct_children(&self, target: impl Into<Anchor>) -> Result<Vec<(Selector, usize)>> {
+        let target = self.resolve_anchor(target)?;
         // A reference's children are the edges entering through its position.
         if self.graph.is_positioned(target.id) {
             return Ok(positions::edges_through(&self.graph, target.id)
@@ -112,8 +113,8 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// Returns all direct parents of `target` together with their edge order.
     ///
     /// Parents are represented as outgoing edges from `target` in the editor graph.
-    pub fn direct_parents(&self, target: impl ToSelector) -> Result<Vec<(Selector, usize)>> {
-        let target = target.to_selector(self)?;
+    pub fn direct_parents(&self, target: impl Into<Anchor>) -> Result<Vec<(Selector, usize)>> {
+        let target = self.resolve_anchor(target)?;
         // A reference's one downward link is its pick.
         if let Some(on) = self.graph.positioned_on(target.id) {
             let pick = self.resolved_pick(on)?;
@@ -134,8 +135,8 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// each parent edge resolves to the top of the group it carries (falling back to the
     /// pick); for a reference, the next group member below, then the pick. Useful for
     /// renderers that interleave references with commits.
-    pub fn position_parents(&self, target: impl ToSelector) -> Result<Vec<Selector>> {
-        let target = target.to_selector(self)?;
+    pub fn position_parents(&self, target: impl Into<Anchor>) -> Result<Vec<Selector>> {
+        let target = self.resolve_anchor(target)?;
         if let Some(on) = self.graph.positioned_on(target.id) {
             let pick = self.resolved_pick(on)?;
             // The physical member directly below is stored adjacency; the pick when at
@@ -176,8 +177,8 @@ impl<M: RefMetadata> Editor<'_, M> {
     ///
     /// For a pick, its children are the bottom members of the groups sitting on it plus the
     /// plain edges into it; for a reference, the next group member above, else its edges.
-    pub fn position_children(&self, target: impl ToSelector) -> Result<Vec<Selector>> {
-        let target = target.to_selector(self)?;
+    pub fn position_children(&self, target: impl Into<Anchor>) -> Result<Vec<Selector>> {
+        let target = self.resolve_anchor(target)?;
         if self.graph.is_positioned(target.id) {
             let pick = positions::resolve_to_pick(&self.graph, target.id);
             // Members sitting directly on it (group-mates and root siblings stacked above),
@@ -239,8 +240,8 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// For a given step, find all the references that point to it.
     ///
     /// The reference selectors are provided in no particular order.
-    pub fn step_references(&self, target: impl ToSelector) -> Result<Vec<Selector>> {
-        let target = target.to_selector(self)?;
+    pub fn step_references(&self, target: impl Into<Anchor>) -> Result<Vec<Selector>> {
+        let target = self.resolve_anchor(target)?;
 
         let node = node_entry(target.id)?;
         Ok(
@@ -254,9 +255,9 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// Every selector reachable from `start` following parent edges.
     pub(crate) fn reachable_from(
         &self,
-        start: impl ToSelector,
+        start: impl Into<Anchor>,
     ) -> Result<impl Iterator<Item = Selector> + '_> {
-        let start = start.to_selector(self)?.id;
+        let start = self.resolve_anchor(start)?.id;
         Ok(self
             .reachable_ids(start)
             .into_iter()
@@ -294,11 +295,11 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// `but_workspace`'s `derive_push_status`.
     pub(crate) fn ahead_behind(
         &self,
-        a: impl ToSelector,
-        b: impl ToSelector,
+        a: impl Into<Anchor>,
+        b: impl Into<Anchor>,
     ) -> Result<AheadBehind> {
-        let a = a.to_selector(self)?.id;
-        let b = b.to_selector(self)?.id;
+        let a = self.resolve_anchor(a)?.id;
+        let b = self.resolve_anchor(b)?.id;
         // Only picks count, so reference endpoints stand for their picks.
         let a = crate::graph_rebase::positions::resolve_to_pick(&self.graph, a);
         let b = crate::graph_rebase::positions::resolve_to_pick(&self.graph, b);
@@ -318,10 +319,10 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// when there is no `limit`.
     pub(crate) fn all_until_optional_limit(
         &self,
-        start: impl ToSelector,
+        start: impl Into<Anchor>,
         limit: Option<Selector>,
     ) -> Result<impl Iterator<Item = Selector> + '_> {
-        let start = start.to_selector(self)?.id;
+        let start = self.resolve_anchor(start)?.id;
         let limit = limit.map(|limit| limit.id);
         let excluded: std::collections::HashSet<EditorIndex> = limit
             .map(|limit| self.reachable_ids(limit).into_iter().collect())

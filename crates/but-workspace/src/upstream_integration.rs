@@ -7,9 +7,9 @@ use anyhow::{Context, Result, bail};
 use but_core::{RefMetadata, branch::unique_canned_refname, ref_metadata::ProjectMeta};
 use but_graph::workspace::commit::is_managed_workspace_by_message;
 use but_rebase::graph_rebase::{
-    Editor, Pick, Selector, SelectorKind, SuccessfulRebase, ToReferenceSelector, ToSelector,
+    Editor, Pick, Selector, SelectorKind, SuccessfulRebase,
     mutate::{InsertSide, Reconnect},
-    selector::{RelativeTo, SelectorSet, StepRange},
+    selector::{Anchor, SelectorSet, StepRange},
 };
 
 use crate::changeset::compute_similarity_by_commit_ids;
@@ -31,7 +31,7 @@ pub struct BottomUpdate {
     /// Describes how the associated branch should be updated.
     pub kind: BottomUpdateKind,
     /// A pointer to one of the bottom most commits in a stack.
-    pub selector: RelativeTo,
+    pub selector: Anchor,
 }
 
 /// A merged-review-derived integration anchor.
@@ -199,12 +199,12 @@ pub fn integrate_upstream_with_hints<'meta, M: RefMetadata>(
 
     let updates_with_selectors = updates
         .iter()
-        .map(|update| Ok((update.selector.to_selector(&editor)?, update.kind)))
+        .map(|update| Ok((editor.resolve_anchor(update.selector.clone())?, update.kind)))
         .collect::<Result<Vec<_>, anyhow::Error>>()?;
 
-    let target_ref_selector = target_ref.ref_name.to_selector(&editor)?;
-    let target_sha_selector = target_sha.to_selector(&editor)?;
-    let target_ref_commit_selector = target_ref_commit.detach().to_selector(&editor)?;
+    let target_ref_selector = editor.resolve_anchor(&target_ref.ref_name)?;
+    let target_sha_selector = editor.resolve_anchor(target_sha)?;
+    let target_ref_commit_selector = editor.resolve_anchor(target_ref_commit.detach())?;
 
     let from_target_ref = traverse_nodes(&editor, target_ref_selector)?;
     let mut from_target_sha = traverse_nodes(&editor, target_sha_selector)?;
@@ -367,8 +367,9 @@ pub fn integrate_upstream_with_hints<'meta, M: RefMetadata>(
     let named_by_caller: HashSet<&gix::refs::FullNameRef> = updates
         .iter()
         .filter_map(|u| match &u.selector {
-            RelativeTo::Reference(name) => Some(name.as_ref()),
-            RelativeTo::Commit(_) => None,
+            Anchor::Reference(name) => Some(name.as_ref()),
+            // Commit- and selector-addressed updates carry no branch name to match on.
+            Anchor::Commit(_) | Anchor::Resolved(_) => None,
         })
         .collect();
     let landed = ws_meta
@@ -384,7 +385,7 @@ pub fn integrate_upstream_with_hints<'meta, M: RefMetadata>(
                 .filter(|rn| !is_target_local_branch(rn.as_ref(), target_ref.ref_name.as_ref()))
                 .filter(|rn| named_by_caller.contains(rn.as_ref()))
                 .filter_map(|rn| {
-                    let sel = rn.clone().to_selector(&editor).ok()?;
+                    let sel = editor.resolve_anchor(rn.clone()).ok()?;
                     target_territory.contains(&sel).then_some((rn, sel))
                 })
                 .collect::<Vec<_>>()
@@ -989,15 +990,15 @@ fn replace_direct_checkout_ref_with_fallback<M: RefMetadata>(
     head_ref_name: &gix::refs::FullNameRef,
     target_tip_selector: Selector,
 ) -> Result<(Selector, gix::refs::FullName)> {
-    let head_ref_selector = head_ref_name.to_reference_selector(editor)?;
+    let head_ref_selector = editor.select_reference(head_ref_name)?;
     let fallback_ref_name = unique_canned_refname(repo)?;
 
     editor.rename_reference(head_ref_selector, fallback_ref_name.clone())?;
 
     editor.disconnect_range_from(
         StepRange {
-            child: head_ref_selector,
-            parent: head_ref_selector,
+            child: head_ref_selector.into(),
+            parent: head_ref_selector.into(),
         },
         SelectorSet::All,
         SelectorSet::All,

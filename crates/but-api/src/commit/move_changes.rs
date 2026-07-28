@@ -56,10 +56,12 @@ pub fn commit_move_changes_between_only_with_perm(
     let (repo, mut ws, db) = ctx.workspace_mut_and_db_with_perm(perm)?;
     let editor = Editor::for_workspace(&ws, &mut meta, &repo)?;
 
+    let source = editor.select_commit(source_commit_id)?;
+    let destination = editor.select_commit(destination_commit_id)?;
     let outcome = but_workspace::commit::move_changes_between_commits(
         editor,
-        source_commit_id,
-        destination_commit_id,
+        source,
+        destination,
         changes,
         context_lines,
     )?;

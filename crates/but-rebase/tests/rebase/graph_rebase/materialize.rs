@@ -66,8 +66,8 @@ fn repoint_reference(
     let target = editor.select_commit(target)?;
     editor.disconnect_range_from(
         StepRange {
-            child: reference,
-            parent: reference,
+            child: reference.into(),
+            parent: reference.into(),
         },
         SelectorSet::All,
         SelectorSet::All,

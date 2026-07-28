@@ -176,7 +176,7 @@ pub(super) mod function {
         )?;
 
         editor.disconnect_range_from(
-            subject_delimiter.clone(),
+            subject_delimiter,
             children_to_disconnect,
             parents_to_disconnect,
             Reconnect::Heal,
@@ -369,7 +369,7 @@ pub(super) mod function {
                     parents_to_disconnect,
                 } = get_disconnect_parameters(&editor, source_stack, subject_segment, None)?;
                 editor.disconnect_range_from(
-                    subject_delimiter.clone(),
+                    subject_delimiter,
                     children_to_disconnect,
                     parents_to_disconnect,
                     Reconnect::Heal,
@@ -400,7 +400,11 @@ pub(super) mod function {
                     )
                 })?;
                 let anchor = editor.select_reference(anchor.as_ref())?;
-                editor.move_reference(name.as_ref(), anchor, InsertSide::Above)?;
+                editor.move_reference(
+                    editor.select_reference(name.as_ref())?,
+                    anchor,
+                    InsertSide::Above,
+                )?;
                 anchor_ref = Some(name.clone());
             }
 
@@ -491,7 +495,11 @@ pub(super) mod function {
                         let empty_ref = segment
                             .ref_name()
                             .context("Empty segment doesn't have a ref")?;
-                        editor.move_reference(empty_ref, anchor, InsertSide::Below)?;
+                        editor.move_reference(
+                            editor.select_reference(empty_ref)?,
+                            anchor,
+                            InsertSide::Below,
+                        )?;
                         anchor = editor.select_reference(empty_ref)?.into();
                     }
                 } else {
@@ -503,7 +511,11 @@ pub(super) mod function {
                             .ref_name()
                             .context("Empty segment doesn't have a ref")?;
                         let anchor = editor.select_reference(anchor_ref.as_ref())?;
-                        editor.move_reference(empty_ref, anchor, InsertSide::Above)?;
+                        editor.move_reference(
+                            editor.select_reference(empty_ref)?,
+                            anchor,
+                            InsertSide::Above,
+                        )?;
                         anchor_ref = empty_ref.to_owned();
                     }
                 }
@@ -544,7 +556,7 @@ pub(super) mod function {
             Reconnect::Heal
         };
         editor.disconnect_range_from(
-            subject_delimiter.clone(),
+            subject_delimiter,
             children_to_disconnect,
             parents_to_disconnect,
             reconnect,
