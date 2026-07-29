@@ -1197,7 +1197,7 @@ impl<M: RefMetadata> Editor<'_, M> {
                     .graph
                     .positioned_on(target.id)
                     .expect("checked positioned above");
-                self.interpose_pick_at_ref(target, on, pick, SplitBoundary::Above)?
+                self.split_group_with_pick(target, on, pick, SplitBoundary::Above)?
             }
             (InsertSide::Below, false) => {
                 // Below a pick: the pick's whole parent array moves onto the new entry with
@@ -1211,12 +1211,11 @@ impl<M: RefMetadata> Editor<'_, M> {
             (InsertSide::Below, true) => {
                 // A pick below a reference splits the group there: the reference and members
                 // above re-point onto the new pick, members below are entered through it.
-                self.ensure_mutable_ref(target.id)?;
                 let on = self
                     .graph
                     .positioned_on(target.id)
                     .expect("checked positioned above");
-                self.interpose_pick_at_ref(target, on, pick, SplitBoundary::At)?
+                self.split_group_with_pick(target, on, pick, SplitBoundary::At)?
             }
         };
         Ok(CommitSelector { inner })
@@ -1332,13 +1331,19 @@ impl<M: RefMetadata> Editor<'_, M> {
     /// pick, and redirect the entering edges onto it — they enter through the new pick now,
     /// whether the target topped its group or members rode above (riders carry their edge
     /// statements verbatim, so the arena edges must follow or the new pick is bypassed).
-    fn interpose_pick_at_ref(
+    fn split_group_with_pick(
         &mut self,
         target: Selector,
         on: PickIndex,
         new_pick: Pick,
         boundary: SplitBoundary,
     ) -> Result<Selector> {
+        // Splitting AT the reference moves the reference itself onto the new pick; an
+        // immutable ref must refuse here — at the operation that would move it — so no
+        // caller arm can forget the guard (one did once).
+        if matches!(boundary, SplitBoundary::At) {
+            self.ensure_mutable_ref(target.id)?;
+        }
         let pick = self.resolved_pick(on)?;
         // Capture the target's entering edges BEFORE adding the new pick's edge, so the
         // fresh edge does not leak into `target_edges` (the redirect would then re-point

@@ -136,7 +136,7 @@ fn find_heads(graph: &GraphEditor) -> Vec<EditorIndex> {
 
 /// Rendered parents of `entry`, in order: a reference row points at the next group member
 /// below it (or its pick); a pick's parent edges route through the group positioned on
-/// that (parent, parent number), when one exists — reproducing the interposed rows references had
+/// that (parent, parent number), when one exists — reproducing the in-between rows references had
 /// when they were nodes.
 fn rendered_parents(graph: &GraphEditor, entry: EditorIndex) -> Vec<EditorIndex> {
     let groups = ref_groups(graph);

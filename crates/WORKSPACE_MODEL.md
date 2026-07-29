@@ -127,9 +127,12 @@ Use the graph editor (`but_rebase::graph_rebase::Editor`) for new Git graph/hist
 
 Important graph editor concepts:
 
-- pick step (`but_rebase::graph_rebase::Pick`) — materialize a commit.
-- reference step (`but_rebase::graph_rebase::Step::Reference`) — place or move a ref.
-- none step (`but_rebase::graph_rebase::Step::None`) — placeholder after removing a pick/ref.
+- pick (`but_rebase::graph_rebase::Pick`) — a commit to materialize; inserted or replaced
+  via the typed entry points (`insert_pick`, `replace_pick`, `drop_commit`).
+- reference — placed or moved by name via `insert_reference`, `move_reference`,
+  `rename_reference`, `remove_reference`; a position, never a node.
+- selectors (`CommitSelector`, `RefSelector`) — stable typed handles; `Anchor` is the one
+  union input for positioning relative to a commit, a ref name, or a held selector.
 - `Editor::rebase()` — materializes the edited graph back into Git objects and ref edits.
 
 The graph editor is not merely “a rebase command.” It is the in-memory graph mutation layer for history and ref-placement rewrites. It is currently created from a mutable workspace projection, so projection may be involved in editor setup even when the mutation decision should be graph-shaped.

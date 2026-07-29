@@ -130,7 +130,7 @@ impl<M: RefMetadata> Editor<'_, M> {
             .collect())
     }
 
-    /// The interposed parent view of `target`: reference groups sit between a commit and
+    /// The position-aware parent view of `target`: reference groups sit between a commit and
     /// its parent, so the view shows the branch names a walk would pass through. For a pick,
     /// each parent edge resolves to the top of the group it carries (falling back to the
     /// pick); for a reference, the next group member below, then the pick. Useful for
@@ -173,7 +173,7 @@ impl<M: RefMetadata> Editor<'_, M> {
             .collect())
     }
 
-    /// The interposed child view of `target` — the inverse of [`Self::position_parents`].
+    /// The position-aware child view of `target` — the inverse of [`Self::position_parents`].
     ///
     /// For a pick, its children are the bottom members of the groups sitting on it plus the
     /// plain edges into it; for a reference, the next group member above, else its edges.
