@@ -415,6 +415,7 @@ mod tests {
         graph.add_reference(
             gix::refs::FullName::try_from(format!("refs/heads/{name}")).unwrap(),
             true,
+            true,
         )
     }
 

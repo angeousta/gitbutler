@@ -116,6 +116,11 @@ pub(crate) struct Edge {
 pub(crate) struct RefState {
     /// The full reference name.
     pub refname: gix::refs::FullName,
+    /// The name this reference had on disk when the editor was created, `None` for refs
+    /// created mid-session — the set the rebase computes deletions against. The NAME is
+    /// kept, not a flag: a rename changes `refname` but the on-disk ref to delete is the
+    /// original. Only mutable-at-creation refs record it.
+    pub created_as: Option<gix::refs::FullName>,
     /// Whether the rebase may move this reference.
     pub mutable: bool,
     /// `false` once the reference is deleted; the record stays.
@@ -479,7 +484,9 @@ impl GraphEditor {
         &mut self,
         refname: gix::refs::FullName,
         mutable: bool,
+        existed_at_creation: bool,
     ) -> RefIndex {
+        let created_as = (existed_at_creation && mutable).then(|| refname.clone());
         if let Some(&existing) = self.by_name.get(&refname) {
             let record = &mut self.refs[existing.0];
             record.mutable = mutable;
@@ -490,11 +497,26 @@ impl GraphEditor {
         self.by_name.insert(refname.clone(), entry);
         self.refs.push(RefState {
             refname,
+            created_as,
             mutable,
             live: true,
             ambiguous: false,
         });
         entry
+    }
+
+    /// Drop `entry`'s creation mark — for refs that existed but are not ours to delete
+    /// (a foreign worktree's checkout).
+    pub(crate) fn clear_existed_at_creation(&mut self, entry: RefIndex) {
+        self.refs[entry.0].created_as = None;
+    }
+
+    /// The creation-time names of mutable references, live, dead, or since renamed —
+    /// the deletion universe.
+    pub(crate) fn creation_references(&self) -> impl Iterator<Item = &gix::refs::FullName> {
+        self.refs
+            .iter()
+            .filter_map(|record| record.created_as.as_ref())
     }
 
     /// The record registered under `name`, live or dead.

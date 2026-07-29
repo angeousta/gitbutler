@@ -110,11 +110,10 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
     ) -> Result<Self> {
         // Not #[instrument]: its generated closure cannot return the `'meta` borrow.
         let _span = tracing::debug_span!("Editor::create").entered();
-        let (graph, references, checkouts) = build_graph_editor(commit_graph, options)?;
+        let (graph, checkouts) = build_graph_editor(commit_graph, options)?;
         Ok(Self {
             core: EditorCore {
                 graph,
-                initial_references: references,
                 checkouts,
                 repo: repo.clone().with_object_memory(),
                 history: RevisionHistory::new(),
@@ -130,7 +129,7 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
 fn build_graph_editor(
     cg: &but_graph::CommitGraph,
     options: &GraphEditorOptions,
-) -> Result<(GraphEditor, Vec<gix::refs::FullName>, Vec<Checkout>)> {
+) -> Result<(GraphEditor, Vec<Checkout>)> {
     let Some(stored) = cg.layout() else {
         bail!("editor creation requires the ref layout the builder stores on the CommitGraph");
     };
@@ -260,7 +259,7 @@ fn build_graph_editor(
         .facts
         .iter()
         .zip(&ref_mutable)
-        .map(|((name, _), mutable)| step_graph.add_reference(name.clone(), *mutable))
+        .map(|((name, _), mutable)| step_graph.add_reference(name.clone(), *mutable, true))
         .collect();
     for ((_, facts), &entry) in stored.facts.iter().zip(&ref_ixs) {
         step_graph.set_ref_ambiguous(entry, facts.ambiguous);
@@ -313,7 +312,7 @@ fn build_graph_editor(
         let Some(commit) = cg.commit_by_ref(ref_name.as_ref()) else {
             continue;
         };
-        step_graph.add_reference(ref_name.clone(), true);
+        step_graph.add_reference(ref_name.clone(), true, true);
         step_graph.insert_groups(
             node_of(commit)?,
             vec![RefGroup {
@@ -415,20 +414,16 @@ fn build_graph_editor(
         }
     }
 
-    let references = ref_ixs
-        .iter()
-        .filter(|&&entry| {
-            step_graph
-                .state_of(entry.into())
-                .is_some_and(|state| state.mutable)
-        })
-        .filter_map(|&entry| {
-            step_graph
-                .state_of(entry.into())
-                .map(|state| state.refname.clone())
-        })
-        .filter(|refname| !refs_of_foreign_worktrees.contains(refname))
-        .collect();
+    // A foreign worktree's ref is not ours to delete: it leaves the deletion universe by
+    // shedding its creation mark, however the edit ends.
+    for entry in &ref_ixs {
+        if step_graph
+            .state_of((*entry).into())
+            .is_some_and(|state| refs_of_foreign_worktrees.contains(&state.refname))
+        {
+            step_graph.clear_existed_at_creation(*entry);
+        }
+    }
     // Worktree checkouts come first so a materialization moves the linked worktrees
     // before this repository's own `HEAD`.
     let mut worktree_checkouts = BTreeMap::new();
@@ -480,7 +475,7 @@ fn build_graph_editor(
         .collect();
 
     crate::graph_rebase::positions::assert_positions_total(&step_graph)?;
-    Ok((step_graph, references, checkouts))
+    Ok((step_graph, checkouts))
 }
 
 impl<'meta, M: RefMetadata> SuccessfulRebase<'meta, M> {

@@ -69,7 +69,6 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
 
         let EditorCore {
             graph,
-            initial_references,
             checkouts,
             repo,
             history,
@@ -267,9 +266,11 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
             });
         }
 
-        // Find deleted references. `initial_references` only contains mutable
-        // references, so immutable references are never considered for deletion.
-        for reference in initial_references.iter() {
+        // Find deleted references. The deletion universe is the mutable references that
+        // existed at creation, straight from the ref table.
+        let creation_refs: Vec<gix::refs::FullName> =
+            graph.creation_references().cloned().collect();
+        for reference in creation_refs.iter() {
             if !ref_edits
                 .iter()
                 .any(|e| e.name.as_ref() == reference.as_ref())
@@ -291,7 +292,6 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
         Ok(SuccessfulRebase {
             core: EditorCore {
                 graph,
-                initial_references,
                 checkouts,
                 repo,
                 history,

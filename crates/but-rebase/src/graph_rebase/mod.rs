@@ -52,8 +52,6 @@ pub mod testing;
 pub struct EditorCore<'meta, M: RefMetadata> {
     /// The internal graph of steps
     pub(crate) graph: GraphEditor,
-    /// Initial references, used to spot references that need deleting.
-    pub(crate) initial_references: Vec<gix::refs::FullName>,
     /// Worktrees that we might need to perform `safe_checkout` on.
     pub(crate) checkouts: Vec<Checkout>,
     /// The in-memory repository that the rebase engine works with.

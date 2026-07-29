@@ -113,7 +113,7 @@ fn verify_disconnect_bounds(
 /// into the node arena.
 fn add_step_to_graph(graph: &mut GraphEditor, step: Step) -> EditorIndex {
     match step {
-        Step::Reference { refname, mutable } => graph.add_reference(refname, mutable).into(),
+        Step::Reference { refname, mutable } => graph.add_reference(refname, mutable, false).into(),
         Step::Pick(pick) => graph.add_node(Some(pick)).into(),
         Step::None => graph.add_node(None).into(),
     }
