@@ -201,6 +201,7 @@ impl<'ws, 'graph, M: RefMetadata> SuccessfulRebase<'ws, 'graph, M> {
                     skip_head_update: true,
                     merge_base_override: linked_repo.merge_base_override,
                     allow_conflicted_commit_checkout: false,
+                    allow_uncommitted_changes_to_conflict_with_new_head: true,
                 },
             )?;
         }
@@ -214,6 +215,7 @@ impl<'ws, 'graph, M: RefMetadata> SuccessfulRebase<'ws, 'graph, M> {
                     skip_head_update: true,
                     merge_base_override: head.merge_base_override,
                     allow_conflicted_commit_checkout: true,
+                    allow_uncommitted_changes_to_conflict_with_new_head: true,
                 },
             )?;
         }
