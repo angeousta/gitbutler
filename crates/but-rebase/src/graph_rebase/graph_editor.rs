@@ -97,7 +97,13 @@ impl std::fmt::Display for RefIndex {
 /// resolve these coordinates to a stable [`EdgeId`] when authored, so an edge removed and
 /// re-created at the same coordinates is a DIFFERENT edge that no statement follows — see
 /// [`GroupCarry::Edges`].
-pub(crate) type Edge = (PickIndex, usize);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct Edge {
+    /// The commit whose parent array holds the edge.
+    pub child: PickIndex,
+    /// The position of the parent in `child`'s parent array.
+    pub index: usize,
+}
 
 /// One reference's editor state: name, mutability, liveness, convergence flag. Deletion
 /// flips `live` but keeps the name and position — that matters: selectors taken before the
@@ -282,7 +288,10 @@ impl GraphEditor {
         let mut children: Vec<Vec<Edge>> = vec![Vec::new(); arena.node_count()];
         for i in 0..arena.node_count() {
             for (parent_number, parent) in arena.parent_indices(i).into_iter().enumerate() {
-                children[parent].push((PickIndex(i), parent_number));
+                children[parent].push(Edge {
+                    child: PickIndex(i),
+                    index: parent_number,
+                });
             }
         }
         let mut next_edge_id = 0u64;
@@ -743,7 +752,7 @@ impl GraphEditor {
             // The intent is authored positionally from live captures; STATED by id.
             let mut edges: Vec<EdgeId> = entering
                 .iter()
-                .filter_map(|&(child, parent_number)| self.edge_id_at(child, parent_number))
+                .filter_map(|&Edge { child, index }| self.edge_id_at(child, index))
                 .collect();
             edges.sort_unstable();
             edges.dedup();
@@ -788,7 +797,7 @@ impl GraphEditor {
         let live: Vec<EdgeId> = match crate::graph_rebase::positions::resolve_to_pick(self, key) {
             Some(pick) => crate::graph_rebase::positions::edges_into(self, pick)
                 .into_iter()
-                .filter_map(|(child, parent_number)| self.edge_id_at(child, parent_number))
+                .filter_map(|Edge { child, index }| self.edge_id_at(child, index))
                 .collect(),
             None => return carry,
         };
@@ -818,8 +827,7 @@ impl GraphEditor {
     pub(crate) fn edge_carriers(
         &self,
         parent: PickIndex,
-        child: PickIndex,
-        parent_number: usize,
+        edge: Edge,
     ) -> impl Iterator<Item = RefIndex> + '_ {
         self.layout
             .groups_at(parent)
@@ -829,7 +837,7 @@ impl GraphEditor {
                 GroupCarry::None => false,
                 GroupCarry::All => true,
                 GroupCarry::Edges(edges) => self
-                    .edge_id_at(child, parent_number)
+                    .edge_id_at(edge.child, edge.index)
                     .is_some_and(|id| edges.contains(&id)),
             })
             .filter_map(|group| group.members.last())
@@ -965,7 +973,7 @@ impl GraphEditor {
         let mut children: Vec<PickIndex> = self
             .incoming_edges(from)
             .iter()
-            .map(|&(child, _)| child)
+            .map(|&Edge { child, .. }| child)
             .collect();
         children.dedup();
         for child in children {
@@ -1042,14 +1050,26 @@ impl GraphEditor {
         let targets: Vec<usize> = parents.into_iter().map(|parent| parent.0).collect();
         for (parent_number, &parent) in old.iter().enumerate() {
             let edges = &mut self.children[parent];
-            if let Ok(at) = edges.binary_search(&(child, parent_number)) {
+            if let Ok(at) = edges.binary_search(&Edge {
+                child,
+                index: parent_number,
+            }) {
                 edges.remove(at);
             }
         }
         for (parent_number, &parent) in targets.iter().enumerate() {
             let edges = &mut self.children[parent];
-            match edges.binary_search(&(child, parent_number)) {
-                Err(at) => edges.insert(at, (child, parent_number)),
+            match edges.binary_search(&Edge {
+                child,
+                index: parent_number,
+            }) {
+                Err(at) => edges.insert(
+                    at,
+                    Edge {
+                        child,
+                        index: parent_number,
+                    },
+                ),
                 Ok(_) => debug_assert!(
                     false,
                     "children index already names ({child}, {parent_number})"

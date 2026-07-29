@@ -3,6 +3,7 @@
 //! graph as an ASCII DAG for snapshot tests. The rest of the module (group grouping,
 //! head finding, topological order) supports that rendering.
 
+use crate::graph_rebase::graph_editor::Edge;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
@@ -82,7 +83,7 @@ fn format_step(step: &Step, title: Option<String>) -> String {
 
 /// The reference groups, keyed by their (pick, entering-edges) position and ordered by depth —
 /// the render's view of positioned refs as rows.
-type GroupKey = (PickIndex, Vec<(PickIndex, usize)>);
+type GroupKey = (PickIndex, Vec<Edge>);
 
 fn ref_groups(graph: &GraphEditor) -> HashMap<GroupKey, Vec<RefIndex>> {
     let mut out: HashMap<_, Vec<(usize, RefIndex)>> = HashMap::new();
@@ -163,7 +164,13 @@ fn rendered_parents(graph: &GraphEditor, entry: EditorIndex) -> Vec<EditorIndex>
             groups
                 .iter()
                 .find(|((pick, entering), _)| {
-                    *pick == target && entry_node.is_some_and(|n| entering.contains(&(n, order)))
+                    *pick == target
+                        && entry_node.is_some_and(|n| {
+                            entering.contains(&Edge {
+                                child: n,
+                                index: order,
+                            })
+                        })
                 })
                 .and_then(|(_, group)| group.last().copied().map(EditorIndex::from))
                 .unwrap_or(target.into())

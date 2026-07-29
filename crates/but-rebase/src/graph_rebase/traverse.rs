@@ -1,5 +1,6 @@
 //! Commit graph traversal helpers.
 
+use crate::graph_rebase::graph_editor::Edge;
 use std::collections::HashSet;
 
 use anyhow::Result;
@@ -99,14 +100,14 @@ impl<M: RefMetadata> Editor<'_, M> {
         if self.graph.is_positioned(target.id) {
             return Ok(positions::edges_through(&self.graph, target.id)
                 .into_iter()
-                .map(|(child, parent_number)| (self.new_selector(child), parent_number))
+                .map(|Edge { child, index }| (self.new_selector(child), index))
                 .collect());
         }
         Ok(self
             .graph
             .incoming_edges(target.id)
             .iter()
-            .map(|&(child, parent_number)| (self.new_selector(child), parent_number))
+            .map(|&Edge { child, index }| (self.new_selector(child), index))
             .collect())
     }
 
@@ -160,9 +161,10 @@ impl<M: RefMetadata> Editor<'_, M> {
                         let Some(node) = target.id.as_pick() else {
                             return false;
                         };
-                        positions::edges_through(&self.graph, entry)
-                            .contains(&(node, parent_number))
-                            && positions::resolve_to_pick(&self.graph, entry) == Some(pick)
+                        positions::edges_through(&self.graph, entry).contains(&Edge {
+                            child: node,
+                            index: parent_number,
+                        }) && positions::resolve_to_pick(&self.graph, entry) == Some(pick)
                     })
                     .max_by_key(|&entry| (positions::ref_depth(&self.graph, entry), entry));
                 match carried_top {
@@ -204,7 +206,7 @@ impl<M: RefMetadata> Editor<'_, M> {
                 out.extend(
                     target_edges
                         .iter()
-                        .map(|(edge, _)| self.new_selector(*edge)),
+                        .map(|edge| self.new_selector(edge.child)),
                 );
             }
             out.sort_by_key(|s| s.id);
@@ -222,11 +224,17 @@ impl<M: RefMetadata> Editor<'_, M> {
             })
             .map(|entry| self.new_selector(entry))
             .collect();
-        for &(child, parent_number) in self.graph.incoming_edges(target.id) {
+        for &Edge {
+            child,
+            index: parent_number,
+        } in self.graph.incoming_edges(target.id)
+        {
             let carrying = self.graph.positioned_refs().any(|entry| {
-                positions::edges_through(&self.graph, entry).contains(&(child, parent_number))
-                    && positions::resolve_to_pick(&self.graph, entry).map(EditorIndex::from)
-                        == Some(target.id)
+                positions::edges_through(&self.graph, entry).contains(&Edge {
+                    child,
+                    index: parent_number,
+                }) && positions::resolve_to_pick(&self.graph, entry).map(EditorIndex::from)
+                    == Some(target.id)
             });
             if !carrying {
                 out.push(self.new_selector(child));

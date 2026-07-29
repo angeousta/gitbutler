@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::graph_rebase::graph_editor::{PickIndex, RefIndex};
+use crate::graph_rebase::graph_editor::{Edge, PickIndex, RefIndex};
 use crate::graph_rebase::ref_ops::{
     SplitBoundary, StackPlace, carry_stack_above, land_stack_above, move_ref, place_ref,
     readopt_dangling_refs, redirect_edges, repoint_ref, settle_group_lower, split_group,
@@ -467,7 +467,7 @@ impl<M: RefMetadata> Editor<'_, M> {
             .collect::<HashSet<_>>();
         let available_children = incoming_edges
             .iter()
-            .map(|(edge_source, _)| *edge_source)
+            .map(|edge| edge.child)
             .collect::<HashSet<_>>();
 
         // Requested selectors that are references stand for the links their positions
@@ -498,7 +498,7 @@ impl<M: RefMetadata> Editor<'_, M> {
                     if self.graph.is_positioned(selector.id) {
                         let edges = positions::edges_through(&self.graph, selector.id)
                             .into_iter()
-                            .map(|(child, _)| self.new_selector(child))
+                            .map(|Edge { child, .. }| self.new_selector(child))
                             .collect::<Vec<_>>();
                         moving_ref_children.extend(selector.id.as_ref());
                         edges
@@ -585,7 +585,10 @@ impl<M: RefMetadata> Editor<'_, M> {
                 let parent_number = numbers
                     .current(&self.graph, parent_node, frame_number)
                     .context("BUG: disconnected parent edge vanished")?;
-                let removed = (parent_node, parent_number);
+                let removed = Edge {
+                    child: parent_node,
+                    index: parent_number,
+                };
                 // Groups this edge carried — captured BEFORE it is removed, since the derived
                 // entering set reflects the live parent arrays. Removing it then drops the edge from
                 // every derived read automatically (no group bookkeeping needed).
@@ -625,9 +628,9 @@ impl<M: RefMetadata> Editor<'_, M> {
     fn disconnect_range_children(
         &mut self,
         child_node: PickIndex,
-        incoming_edges: Vec<(PickIndex, usize)>,
+        incoming_edges: Vec<Edge>,
         child_ids_to_disconnect: Option<&HashSet<PickIndex>>,
-        child_ref_edges: Option<&Vec<(PickIndex, usize)>>,
+        child_ref_edges: Option<&Vec<Edge>>,
         child_ref_depth: Option<usize>,
         reconnect: ReconnectRefs<'_>,
         disconnected_parent_edges: &[(usize, PickIndex)],
@@ -639,7 +642,11 @@ impl<M: RefMetadata> Editor<'_, M> {
         sorted_disconnected.sort_by_key(|(parent_number, _)| *parent_number);
         // A rewired reference resolves through its first (lowest-parent number) disconnected parent.
         let group_pick = sorted_disconnected.first().map(|(_, target)| *target);
-        for (edge_source, frame_number) in incoming_edges {
+        for Edge {
+            child: edge_source,
+            index: frame_number,
+        } in incoming_edges
+        {
             let should_disconnect =
                 child_ids_to_disconnect.is_none_or(|ids| ids.contains(&edge_source));
             if !should_disconnect {
@@ -658,8 +665,10 @@ impl<M: RefMetadata> Editor<'_, M> {
                 continue;
             };
             let carrying = self.graph.positioned_refs().any(|entry| {
-                positions::edges_through(&self.graph, entry).contains(&(edge_source, parent_number))
-                    && positions::resolve_to_pick(&self.graph, entry) == Some(child_node)
+                positions::edges_through(&self.graph, entry).contains(&Edge {
+                    child: edge_source,
+                    index: parent_number,
+                }) && positions::resolve_to_pick(&self.graph, entry) == Some(child_node)
             });
             if !skip_reconnect_step
                 && carrying
@@ -837,7 +846,10 @@ impl<M: RefMetadata> Editor<'_, M> {
                         .context("Cannot insert a reference below a parentless commit")?;
                     StackPlace::GroupTop {
                         pick: first_parent,
-                        edge: (target_node, 0),
+                        edge: Edge {
+                            child: target_node,
+                            index: 0,
+                        },
                     }
                 }
             };
@@ -961,7 +973,14 @@ impl<M: RefMetadata> Editor<'_, M> {
                 );
                 orders.first().copied().unwrap_or(0)
             };
-            settle_group_lower(&mut self.graph, &split.lower, (parent_pick, entry_number));
+            settle_group_lower(
+                &mut self.graph,
+                &split.lower,
+                Edge {
+                    child: parent_pick,
+                    index: entry_number,
+                },
+            );
             return Ok(());
         } else {
             // The range's child-most takes the target's place in each child's parent
@@ -999,7 +1018,14 @@ impl<M: RefMetadata> Editor<'_, M> {
             let orders =
                 self.add_edges_to_parents(parent_node, [connect_to], parent_reparenting_order);
             if let (Some(join), Some(order)) = (join, orders.first()) {
-                positions::apply_group_join(&mut self.graph, &join, (parent_node, *order));
+                positions::apply_group_join(
+                    &mut self.graph,
+                    &join,
+                    Edge {
+                        child: parent_node,
+                        index: *order,
+                    },
+                );
             }
         }
         Ok(())
@@ -1077,7 +1103,14 @@ impl<M: RefMetadata> Editor<'_, M> {
                 self.add_edges_to_parents(parent_node, parents_to_add, parent_reparenting_order);
             for (k, join) in &joins {
                 if let Some(order) = new_orders.get(*k) {
-                    positions::apply_group_join(&mut self.graph, join, (parent_node, *order));
+                    positions::apply_group_join(
+                        &mut self.graph,
+                        join,
+                        Edge {
+                            child: parent_node,
+                            index: *order,
+                        },
+                    );
                 }
             }
             // Groups those edges carried are now entered through the range's
@@ -1275,7 +1308,10 @@ impl<M: RefMetadata> Editor<'_, M> {
                         ref_entry(new_idx)?,
                         StackPlace::GroupTop {
                             pick: parent_pick,
-                            edge: (target_node, 0),
+                            edge: Edge {
+                                child: target_node,
+                                index: 0,
+                            },
                         },
                     );
                 }
@@ -1353,7 +1389,14 @@ impl<M: RefMetadata> Editor<'_, M> {
         let new_idx = self.graph.add_node(Some(new_pick));
         self.graph.push_parent(new_idx, pick);
         let split = split_group(&mut self.graph, target_ref, boundary, new_idx);
-        settle_group_lower(&mut self.graph, &split.lower, (new_idx, 0));
+        settle_group_lower(
+            &mut self.graph,
+            &split.lower,
+            Edge {
+                child: new_idx,
+                index: 0,
+            },
+        );
         // The group's edges now enter through the new pick, parent numbers untouched.
         redirect_edges(&mut self.graph, &target_edges, pick, new_idx);
         Ok(self.new_selector(new_idx))
@@ -1424,7 +1467,14 @@ impl<M: RefMetadata> Editor<'_, M> {
         // child's statements, so a pre-capture would hold stale edge names.
         if parent_is_ref {
             let join = positions::prepare_group_join(&self.graph, ref_entry(parent.id)?);
-            positions::apply_group_join(&mut self.graph, &join, (child_node, parent_number));
+            positions::apply_group_join(
+                &mut self.graph,
+                &join,
+                Edge {
+                    child: child_node,
+                    index: parent_number,
+                },
+            );
         }
         Ok(())
     }
@@ -1514,7 +1564,10 @@ impl<M: RefMetadata> Editor<'_, M> {
                     .enumerate()
                     .filter_map(|(parent_number, target)| {
                         (target == target_pick
-                            && parent_edges.contains(&(child_node, parent_number)))
+                            && parent_edges.contains(&Edge {
+                                child: child_node,
+                                index: parent_number,
+                            }))
                         .then_some(parent_number)
                     })
                     .collect::<Vec<_>>()

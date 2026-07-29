@@ -4,6 +4,7 @@
 //! graph via [`Selector`]s, so consumers can frame the mutations they're about
 //! to perform against the same selectors they'll act on.
 
+use crate::graph_rebase::graph_editor::Edge;
 use std::collections::{HashMap, HashSet};
 
 use crate::graph_rebase::graph_editor::RefIndex;
@@ -240,13 +241,12 @@ impl<M: RefMetadata> Editor<'_, M> {
                     .positioned_refs()
                     .filter(|&entry| !naming.contains(&EditorIndex::from(entry)))
                     .filter(|&entry| {
-                        positions::edges_through(&self.graph, entry)
-                            .iter()
-                            .any(|(child, _)| commit_entries.contains(&EditorIndex::from(*child)))
-                            || positions::resolve_to_pick(&self.graph, EditorIndex::from(entry))
-                                .is_some_and(|pick| {
-                                    commit_entries.contains(&EditorIndex::from(pick))
-                                })
+                        positions::edges_through(&self.graph, entry).iter().any(
+                            |Edge { child, .. }| {
+                                commit_entries.contains(&EditorIndex::from(*child))
+                            },
+                        ) || positions::resolve_to_pick(&self.graph, EditorIndex::from(entry))
+                            .is_some_and(|pick| commit_entries.contains(&EditorIndex::from(pick)))
                     })
                     .collect();
                 subgraph
@@ -753,7 +753,7 @@ fn attach_flooded_refs(
             // empty, e.g. a remote ref over the tip) stays out.
             positions::edges_through(graph, entry)
                 .iter()
-                .any(|(child, _)| entries.contains(&EditorIndex::from(*child)))
+                .any(|Edge { child, .. }| entries.contains(&EditorIndex::from(*child)))
         })
         .collect();
     if let Some(entry) = entry.and_then(|e| e.as_ref())

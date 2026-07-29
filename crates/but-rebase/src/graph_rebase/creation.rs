@@ -8,6 +8,7 @@
 //! reference table is a straight copy of the stored layout with commit ids mapped to pick
 //! handles; nothing is re-derived on the way in.
 
+use crate::graph_rebase::graph_editor::Edge;
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -379,7 +380,13 @@ fn build_graph_editor(
                     for (parent_number, parent) in step_graph.parents(pick).into_iter().enumerate()
                     {
                         let carriers: Vec<RefIndex> = step_graph
-                            .edge_carriers(parent, pick, parent_number)
+                            .edge_carriers(
+                                parent,
+                                Edge {
+                                    child: pick,
+                                    index: parent_number,
+                                },
+                            )
                             .collect();
                         for carrier in carriers {
                             queue.push(carrier.into());

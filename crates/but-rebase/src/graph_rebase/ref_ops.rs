@@ -29,7 +29,7 @@ pub(crate) enum StackPlace {
         /// The commit the group sits on.
         pick: PickIndex,
         /// The child edge whose group the reference stacks onto.
-        edge: (PickIndex, usize),
+        edge: Edge,
     },
     /// A fresh root above `pick`: nothing descends into it, no other position moves.
     Root(PickIndex),
@@ -224,7 +224,11 @@ pub(crate) fn redirect_edges(
     if from == to {
         return;
     }
-    for &(child, parent_number) in edges {
+    for &Edge {
+        child,
+        index: parent_number,
+    } in edges
+    {
         if graph.parents(child).get(parent_number) == Some(&from) {
             graph.replace_parent(child, parent_number, to);
         }
@@ -336,7 +340,11 @@ pub(crate) fn unhook_ref(graph: &mut GraphEditor, entry: RefIndex, drop_edges: b
         edges.sort_unstable();
         // Descending parent numbers per child: a removal shifts only the parent numbers above it, so every
         // pending `(child, parent number)` name below stays exact.
-        for (child, parent_number) in edges.into_iter().rev() {
+        for Edge {
+            child,
+            index: parent_number,
+        } in edges.into_iter().rev()
+        {
             if graph.parents(child).get(parent_number) == Some(&pick) {
                 graph.remove_parent(child, parent_number);
             }
@@ -393,7 +401,7 @@ pub(crate) fn transfer_stack(
 pub(crate) fn carry_stack_above(
     graph: &mut GraphEditor,
     source_pick: PickIndex,
-    entering: &[(PickIndex, usize)],
+    entering: &[Edge],
     above_depth: usize,
     dest: PickIndex,
 ) {
@@ -579,7 +587,7 @@ pub(crate) fn split_group(
 pub(crate) fn settle_group_lower(
     graph: &mut GraphEditor,
     lower: &[(RefIndex, PickIndex, Option<RefIndex>)],
-    edge: (PickIndex, usize),
+    edge: Edge,
 ) {
     for &(entry, on, below) in lower {
         graph.set_position(entry, on, &[edge], false, below);

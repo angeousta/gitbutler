@@ -25,7 +25,7 @@
 //!   Groups are shallow in practice (≤3 observed).
 
 use crate::graph_rebase::graph_editor::GroupCarry;
-use crate::graph_rebase::graph_editor::{PickIndex, RefIndex};
+use crate::graph_rebase::graph_editor::{Edge, PickIndex, RefIndex};
 use crate::graph_rebase::{EditorIndex, GraphEditor};
 
 /// Resolve `entry` to the pick it stands for: a pick is itself, a tombstone follows its
@@ -61,22 +61,19 @@ pub(crate) fn resolve_to_pick(
 
 /// A pick's incoming edges as sorted `(child, parent number)` pairs. The groups on the pick
 /// divide these among themselves (their [`GroupCarry`]); [`edges_through`] reads one group's share.
-pub(crate) fn edges_into(graph: &GraphEditor, pick: PickIndex) -> Vec<(PickIndex, usize)> {
+pub(crate) fn edges_into(graph: &GraphEditor, pick: PickIndex) -> Vec<Edge> {
     graph
         .incoming_edges(pick)
         .iter()
         .copied()
-        .filter(|&(child, _)| graph.is_pick(child))
+        .filter(|&Edge { child, .. }| graph.is_pick(child))
         .collect()
 }
 
 /// The edges currently entering through the reference at `entry`: the group's own carry
 /// statement (kept aligned by the parent number mutators), ordered and filtered by the resolved pick's
 /// live edges so a stale carry edge never reaches a consumer.
-pub(crate) fn edges_through(
-    graph: &GraphEditor,
-    entry: impl Into<EditorIndex>,
-) -> Vec<(PickIndex, usize)> {
+pub(crate) fn edges_through(graph: &GraphEditor, entry: impl Into<EditorIndex>) -> Vec<Edge> {
     let Some(entry) = entry.into().as_ref() else {
         return Vec::new();
     };
@@ -95,9 +92,9 @@ pub(crate) fn edges_through(
         GroupCarry::All => edges,
         GroupCarry::Edges(stated) => edges
             .into_iter()
-            .filter(|&(child, parent_number)| {
+            .filter(|&Edge { child, index }| {
                 graph
-                    .edge_id_at(child, parent_number)
+                    .edge_id_at(child, index)
                     .is_some_and(|id| stated.contains(&id))
             })
             .collect(),
@@ -193,7 +190,7 @@ pub(crate) struct GroupJoin {
     /// joins.
     members: Vec<(RefIndex, PickIndex, Option<RefIndex>, bool)>,
     /// The edges entering the group at capture time.
-    entering: Vec<(PickIndex, usize)>,
+    entering: Vec<Edge>,
 }
 
 /// Capture `ref_node`'s group for a coming join — call BEFORE the joining edge is added.
@@ -238,11 +235,7 @@ pub(crate) fn prepare_group_join(graph: &GraphEditor, ref_node: RefIndex) -> Gro
 /// The new `edge` enters the captured group: every member gains it among its entering edges,
 /// classified against the pick's now-complete edges — call right AFTER the edge is added. An
 /// `All` group stays `All`; an `Edges` group gains the edge; a Root descends.
-pub(crate) fn apply_group_join(
-    graph: &mut GraphEditor,
-    join: &GroupJoin,
-    edge: (PickIndex, usize),
-) {
+pub(crate) fn apply_group_join(graph: &mut GraphEditor, join: &GroupJoin, edge: Edge) {
     for &(entry, on, below, was_ambiguous) in &join.members {
         let mut entering = join.entering.clone();
         if !entering.contains(&edge) {
@@ -288,7 +281,7 @@ pub(crate) fn reposition_refs(
 /// including post-mutation shapes — continuously validates the position model.
 pub(crate) fn assert_positions_total(graph: &GraphEditor) -> anyhow::Result<()> {
     assert_below_wellformed(graph)?;
-    type OrderedPositionKey = (Option<PickIndex>, Vec<(PickIndex, usize)>, usize);
+    type OrderedPositionKey = (Option<PickIndex>, Vec<Edge>, usize);
     let mut seen: std::collections::HashMap<OrderedPositionKey, RefIndex> = Default::default();
     for entry in graph.references().map(|(entry, _, _)| entry) {
         // No stored position is only legitimate for unborn refs (no pick below at creation).

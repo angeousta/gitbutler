@@ -1,5 +1,6 @@
 //! Perform the actual rebase operations
 
+use crate::graph_rebase::graph_editor::Edge;
 use std::{
     collections::{HashSet, VecDeque},
     fmt::Write as _,
@@ -343,7 +344,7 @@ fn order_steps_picking(graph: &GraphEditor, heads: &[PickIndex]) -> Result<VecDe
     let mut retraversed = bases.iter().cloned().collect::<HashSet<_>>();
 
     while let Some(base) = bases.pop_front() {
-        for &(s, _) in graph.incoming_edges(base) {
+        for &Edge { child: s, .. } in graph.incoming_edges(base) {
             // We only want to queue entries for traversing that have had all of their parents traversed.
             let all_parents_seen = graph.parents(s).iter().all(|t| retraversed.contains(t));
             if all_parents_seen && seen.contains(&s) && retraversed.insert(s) {

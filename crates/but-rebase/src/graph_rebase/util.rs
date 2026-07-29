@@ -1,5 +1,6 @@
 //! Utilities around the commit graph for internal use.
 
+use crate::graph_rebase::graph_editor::Edge;
 use std::collections::HashSet;
 
 use crate::graph_rebase::graph_editor::PickIndex;
@@ -38,8 +39,8 @@ pub(crate) fn collect_ordered_parents_with_indices(
     let carried_numbers: HashSet<usize> = graph
         .positioned_refs()
         .flat_map(|entry| crate::graph_rebase::positions::edges_through(graph, entry))
-        .filter(|&(child, _)| EditorIndex::from(child) == target)
-        .map(|(_, parent_number)| parent_number)
+        .filter(|&Edge { child, .. }| EditorIndex::from(child) == target)
+        .map(|edge| edge.index)
         .collect();
     let carries_group = |parent_number: usize, parent: PickIndex| {
         graph.is_pick(parent) && carried_numbers.contains(&parent_number)
