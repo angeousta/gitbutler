@@ -17,17 +17,17 @@ pub(crate) fn collect_ordered_parents(
     graph: &GraphEditor,
     target: impl Into<EditorIndex>,
 ) -> Vec<PickIndex> {
-    collect_ordered_parents_with_slots(graph, target)
+    collect_ordered_parents_with_indices(graph, target)
         .into_iter()
         .map(|(parent, _)| parent)
         .collect()
 }
 
 /// As [`collect_ordered_parents`], but each parent keeps the target's PARENT SLOT it came from —
-/// `None` when it was flattened out of a tombstone and so has no slot of its own. Callers that
-/// must ask something about a specific slot need this: the emitted order skips and flattens, so an
-/// emitted position is not a slot number, and indexing one by the other silently misattributes.
-pub(crate) fn collect_ordered_parents_with_slots(
+/// `None` when it was flattened out of a tombstone and so has no parent index of its own. Callers that
+/// must ask something about a specific parent index need this: the emitted order skips and flattens, so an
+/// emitted position is not a parent index, and indexing one by the other silently misattributes.
+pub(crate) fn collect_ordered_parents_with_indices(
     graph: &GraphEditor,
     target: impl Into<EditorIndex>,
 ) -> Vec<(PickIndex, Option<usize>)> {
@@ -74,12 +74,12 @@ pub(crate) fn collect_ordered_parents_with_slots(
 
     let mut parents = vec![];
 
-    while let Some((entry, carrying, slot)) = potential.pop() {
+    while let Some((entry, carrying, index)) = potential.pop() {
         if graph.is_pick(entry) {
             if carrying && (plain_targets.contains(&entry) || !emitted_carrying.insert(entry)) {
                 continue;
             }
-            parents.push((entry, slot));
+            parents.push((entry, index));
             // Don't pursue the children
             continue;
         };

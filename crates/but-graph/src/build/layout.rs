@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result};
 
 use super::IdMap;
 use super::segment_data::{OrderedTargets, SegmentData};
-use crate::ref_layout::{AmendedWsParents, Placement, RefFacts, RefLayout, RefPart};
+use crate::ref_layout::{AmendedWsParents, ParentIndex, Placement, RefFacts, RefLayout, RefPart};
 
 /// One entry in a row's linearization.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,7 +146,7 @@ fn positions_from_segments(
     // entering edges. This is the edge universe the EDITOR sees after ingest (the ws
     // commit's materialized parents, unresolvable parents dropped) — so a group classified
     // `All` here is `All` there.
-    let incoming_by_id: HashMap<gix::ObjectId, Vec<(gix::ObjectId, usize)>> = full_incoming
+    let incoming_by_id: HashMap<gix::ObjectId, Vec<ParentIndex>> = full_incoming
         .iter()
         .filter_map(|(&handle, edges)| {
             let Entry::Commit(c) = rows.entries[handle] else {
@@ -158,7 +158,10 @@ fn positions_from_segments(
                     let Entry::Commit(cc) = rows.entries[child] else {
                         return None;
                     };
-                    Some((rows.commits[cc].0, parent_number))
+                    Some(ParentIndex {
+                        child: rows.commits[cc].0,
+                        index: parent_number,
+                    })
                 })
                 .collect();
             edges.sort_unstable();
@@ -166,7 +169,7 @@ fn positions_from_segments(
             Some((rows.commits[c].0, edges))
         })
         .collect();
-    let incoming = |on: gix::ObjectId| -> Vec<(gix::ObjectId, usize)> {
+    let incoming = |on: gix::ObjectId| -> Vec<ParentIndex> {
         incoming_by_id.get(&on).cloned().unwrap_or_default()
     };
     assemble_layout(
@@ -588,7 +591,7 @@ fn assemble_layout(
     ref_entries: &[(usize, usize)],
     positions: &HashMap<usize, DerivedPosition>,
     amended_ws_parents: Option<AmendedWsParents>,
-    incoming: &dyn Fn(gix::ObjectId) -> Vec<(gix::ObjectId, usize)>,
+    incoming: &dyn Fn(gix::ObjectId) -> Vec<ParentIndex>,
 ) -> RefLayout {
     let EntryGraph {
         entries,
@@ -619,14 +622,17 @@ fn assemble_layout(
                     };
                     br
                 });
-                let mut entering: Vec<(gix::ObjectId, usize)> = position
+                let mut entering: Vec<ParentIndex> = position
                     .entering
                     .iter()
                     .map(|&(child, parent_number)| {
                         let Entry::Commit(cc) = entries[child] else {
                             unreachable!("entering edges come from commits");
                         };
-                        (commits[cc].0, parent_number)
+                        ParentIndex {
+                            child: commits[cc].0,
+                            index: parent_number,
+                        }
                     })
                     .collect();
                 entering.sort_unstable();
@@ -676,5 +682,5 @@ fn assemble_layout(
 struct EntryPlacement {
     on: gix::ObjectId,
     below: Option<usize>,
-    entering: Vec<(gix::ObjectId, usize)>,
+    entering: Vec<ParentIndex>,
 }

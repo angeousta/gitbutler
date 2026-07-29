@@ -73,7 +73,7 @@
 //!      ▲                      │
 //!      │                      ▼  decisions, stored on the CommitGraph
 //!      │                  RefLayout
-//!      │                      ├─ RefGroup<StoredEdge> + GroupCarry   ◀── THE stored truth
+//!      │                      ├─ RefGroup<ParentIndex> + GroupCarry   ◀── THE stored truth
 //!      │                      ├─ RefFacts (per name)
 //!      │                      └─ queried: positioned_on · below_of · facts_of
 //!      │                      │
@@ -120,7 +120,7 @@
 /// reported position collision at the editor's well-formedness checks, which compare by
 /// RESOLUTION.
 /// The edge coordinate `E` differs per side: the stored layout names edges positionally
-/// as `(child, parent number)` ([`StoredEdge`] — positions are stable in a derived,
+/// as `(child, parent number)` ([`ParentIndex`] — positions are stable in a derived,
 /// immutable record), while the rebase editor names them by STABLE EDGE IDENTITY
 /// (`GroupCarry<EdgeId>`) so statements survive parent-array renumbering without rename
 /// maintenance.
@@ -152,7 +152,13 @@ impl<E> GroupCarry<E> {
 
 /// The STORED layout's edge coordinate: `(child commit, parent number)` — positional,
 /// which is stable here because the stored record is derived and immutable.
-pub type StoredEdge = (gix::ObjectId, usize);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ParentIndex {
+    /// The commit whose parent array holds the edge.
+    pub child: gix::ObjectId,
+    /// The position of the parent in `child`'s parent array.
+    pub index: usize,
+}
 
 /// One group of references standing on a commit: an ordered bottom→top run of member NAMES
 /// sharing one [`GroupCarry`] — THE shared shape of the display↔rebase boundary. The builder
@@ -216,10 +222,10 @@ pub struct AmendedWsParents {
 
 /// The insertion-ordered position store: per key, the ordered reference groups standing
 /// on it. ONE implementation of the name-keyed table on both sides of the display↔rebase
-/// boundary: the builder authors it over commit ids and [`StoredEdge`]s, and the rebase
+/// boundary: the builder authors it over commit ids and [`ParentIndex`]s, and the rebase
 /// editor mutates the very same structure over its pick handles and stable edge ids — so
-/// placement, extraction, and splice rules cannot drift between the sides. Rows keep
-/// insertion order (the builder's first-namer order, the editor's ingest order), a row
+/// placement, extraction, and splice rules cannot drift between the sides. Sites keep
+/// insertion order (the builder's first-namer order, the editor's ingest order), a site
 /// vanishes with its last group, and equality is order-sensitive like the rest of the
 /// layout record.
 ///
@@ -227,36 +233,46 @@ pub struct AmendedWsParents {
 /// Lookup is a linear scan by design: R, the refs in a workspace, is human-scale, and
 /// the callers that loop it document their own tripwires.
 #[derive(Debug, PartialEq, Eq, Clone)]
-pub struct PositionTable<K, E> {
-    rows: Vec<(K, Vec<RefGroup<E>>)>,
+pub struct RefGroups<K, E> {
+    sites: Vec<Site<K, E>>,
 }
 
-impl<K, E> Default for PositionTable<K, E> {
+/// One site: a key and the reference groups standing on it. Internal shape only — the
+/// public surface is the queries and [`RefGroups::iter`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Site<K, E> {
+    on: K,
+    groups: Vec<RefGroup<E>>,
+}
+
+impl<K, E> Default for RefGroups<K, E> {
     fn default() -> Self {
-        Self { rows: Vec::new() }
+        Self { sites: Vec::new() }
     }
 }
 
-impl<K: Copy + PartialEq, E: PartialEq + Clone> PositionTable<K, E> {
-    /// The rows in insertion order.
-    pub fn rows(&self) -> impl Iterator<Item = (K, &[RefGroup<E>])> {
-        self.rows.iter().map(|(k, groups)| (*k, groups.as_slice()))
+impl<K: Copy + PartialEq, E: PartialEq + Clone> RefGroups<K, E> {
+    /// The sites in insertion order.
+    pub fn iter(&self) -> impl Iterator<Item = (K, &[RefGroup<E>])> {
+        self.sites
+            .iter()
+            .map(|site| (site.on, site.groups.as_slice()))
     }
 
     /// Every group, mutably — for whole-table rewrites (carry re-statements, the debug
     /// anonymizer). Structure stays the caller's responsibility.
     pub fn groups_mut(&mut self) -> impl Iterator<Item = &mut RefGroup<E>> {
-        self.rows
+        self.sites
             .iter_mut()
-            .flat_map(|(_, groups)| groups.iter_mut())
+            .flat_map(|site| site.groups.iter_mut())
     }
 
     /// The groups standing on `key`, if any reference does.
     pub fn groups_at(&self, key: K) -> Option<&[RefGroup<E>]> {
-        self.rows
+        self.sites
             .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, groups)| groups.as_slice())
+            .find(|site| site.on == key)
+            .map(|site| site.groups.as_slice())
     }
 
     /// Author `name` at `key`: find-or-append the row, then run THE placement algorithm
@@ -268,18 +284,18 @@ impl<K: Copy + PartialEq, E: PartialEq + Clone> PositionTable<K, E> {
         carry: GroupCarry<E>,
         attach: Option<gix::refs::FullName>,
     ) {
-        place_in_groups(self.row_mut(key), name, carry, attach);
+        place_in_groups(self.site_mut(key), name, carry, attach);
     }
 
     /// Where `name` sits: `(key, group index, member index)`.
     pub fn locate(&self, name: &gix::refs::FullNameRef) -> Option<(K, usize, usize)> {
-        self.rows.iter().find_map(|(key, groups)| {
-            groups.iter().enumerate().find_map(|(g, group)| {
+        self.sites.iter().find_map(|site| {
+            site.groups.iter().enumerate().find_map(|(g, group)| {
                 group
                     .members
                     .iter()
                     .position(|m| m.as_ref() == name)
-                    .map(|i| (*key, g, i))
+                    .map(|i| (site.on, g, i))
             })
         })
     }
@@ -311,10 +327,10 @@ impl<K: Copy + PartialEq, E: PartialEq + Clone> PositionTable<K, E> {
     /// Every positioned name with the key it stands on, in group order (per key
     /// bottom→top). One entry per name — the name-keyed contract.
     pub fn placements(&self) -> impl Iterator<Item = (&gix::refs::FullName, K)> {
-        self.rows.iter().flat_map(|(key, groups)| {
-            groups
+        self.sites.iter().flat_map(|site| {
+            site.groups
                 .iter()
-                .flat_map(move |group| group.members.iter().map(move |name| (name, *key)))
+                .flat_map(move |group| group.members.iter().map(move |name| (name, site.on)))
         })
     }
 
@@ -326,12 +342,12 @@ impl<K: Copy + PartialEq, E: PartialEq + Clone> PositionTable<K, E> {
     pub fn extract(&mut self, name: &gix::refs::FullNameRef) -> Option<gix::refs::FullName> {
         let (key, g, i) = self.locate(name)?;
         let name = name.to_owned();
-        let row = self
-            .rows
+        let site = self
+            .sites
             .iter()
-            .position(|(k, _)| *k == key)
+            .position(|site| site.on == key)
             .expect("just located");
-        let groups = &mut self.rows[row].1;
+        let groups = &mut self.sites[site].groups;
         let vacated = if i > 0 {
             Some(groups[g].members[i - 1].clone())
         } else {
@@ -351,7 +367,7 @@ impl<K: Copy + PartialEq, E: PartialEq + Clone> PositionTable<K, E> {
             groups.remove(g);
         }
         if groups.is_empty() {
-            self.rows.remove(row);
+            self.sites.remove(site);
         }
         vacated
     }
@@ -364,12 +380,12 @@ impl<K: Copy + PartialEq, E: PartialEq + Clone> PositionTable<K, E> {
             return;
         };
         let name = name.to_owned();
-        let row = self
-            .rows
+        let site = self
+            .sites
             .iter()
-            .position(|(k, _)| *k == key)
+            .position(|site| site.on == key)
             .expect("just located");
-        let groups = &mut self.rows[row].1;
+        let groups = &mut self.sites[site].groups;
         let below = if i > 0 {
             Some(groups[g].members[i - 1].clone())
         } else {
@@ -385,7 +401,7 @@ impl<K: Copy + PartialEq, E: PartialEq + Clone> PositionTable<K, E> {
                 group.attach = below.clone();
             }
         }
-        self.row_mut(key).push(RefGroup {
+        self.site_mut(key).push(RefGroup {
             members: vec![name],
             carry,
             attach: below,
@@ -405,29 +421,29 @@ impl<K: Copy + PartialEq, E: PartialEq + Clone> PositionTable<K, E> {
         attach: Option<gix::refs::FullName>,
         vacated: Option<gix::refs::FullName>,
     ) {
-        if let (Some(b), Some(row)) = (
+        if let (Some(b), Some(site)) = (
             attach.as_ref(),
-            self.rows.iter_mut().find(|(k, _)| *k == key),
+            self.sites.iter_mut().find(|site| site.on == key),
         ) {
-            for group in row.1.iter_mut() {
+            for group in site.groups.iter_mut() {
                 if group.attach.as_ref() == Some(&name) && group.members.contains(b) {
                     group.attach = vacated.clone();
                 }
             }
         }
-        place_in_groups(self.row_mut(key), name, carry, attach);
+        place_in_groups(self.site_mut(key), name, carry, attach);
     }
 
     /// Re-run group coalescing at `key` (see [`coalesce_groups`]).
     pub fn coalesce(&mut self, key: K) {
-        if let Some(row) = self.rows.iter_mut().find(|(k, _)| *k == key) {
-            coalesce_groups(&mut row.1);
+        if let Some(site) = self.sites.iter_mut().find(|site| site.on == key) {
+            coalesce_groups(&mut site.groups);
         }
     }
 
     /// Adopt `groups` wholesale as `key`'s reference groups — ingest's id-mapped copy.
     pub fn insert_groups(&mut self, key: K, groups: Vec<RefGroup<E>>) {
-        self.row_mut(key).extend(groups);
+        self.site_mut(key).extend(groups);
     }
 
     /// Rename `old` to `new` everywhere it appears — members and attaches.
@@ -444,15 +460,18 @@ impl<K: Copy + PartialEq, E: PartialEq + Clone> PositionTable<K, E> {
         }
     }
 
-    fn row_mut(&mut self, key: K) -> &mut Vec<RefGroup<E>> {
-        let at = match self.rows.iter().position(|(k, _)| *k == key) {
+    fn site_mut(&mut self, key: K) -> &mut Vec<RefGroup<E>> {
+        let at = match self.sites.iter().position(|site| site.on == key) {
             Some(at) => at,
             None => {
-                self.rows.push((key, Vec::new()));
-                self.rows.len() - 1
+                self.sites.push(Site {
+                    on: key,
+                    groups: Vec::new(),
+                });
+                self.sites.len() - 1
             }
         };
-        &mut self.rows[at].1
+        &mut self.sites[at].groups
     }
 }
 
@@ -469,7 +488,7 @@ pub struct RefLayout {
     /// THE stored structure: per commit, the ordered reference groups standing on it —
     /// the exact shape the rebase editor stores over its own handles. Commits appear in
     /// first-namer order (the order their first ref holds in [`Self::facts`]).
-    pub groups: PositionTable<gix::ObjectId, StoredEdge>,
+    pub groups: RefGroups<gix::ObjectId, ParentIndex>,
     /// Per-reference facts, in reference-table order — the order fixes the editor's
     /// reference table (and with it render sibling order). Unborn refs (no position) are
     /// here too, absent from [`Self::groups`].
@@ -532,7 +551,7 @@ pub(crate) struct RefPart {
 pub(crate) struct Placement {
     pub on: gix::ObjectId,
     pub below: Option<gix::refs::FullName>,
-    pub entering: Vec<(gix::ObjectId, usize)>,
+    pub entering: Vec<ParentIndex>,
 }
 
 impl RefLayout {
@@ -553,7 +572,7 @@ impl RefLayout {
     /// classification and expansion oracle.
     pub(crate) fn from_parts(
         parts: Vec<RefPart>,
-        incoming: &dyn Fn(gix::ObjectId) -> Vec<(gix::ObjectId, usize)>,
+        incoming: &dyn Fn(gix::ObjectId) -> Vec<ParentIndex>,
     ) -> Self {
         // Group placements exactly like the editor's place(): in table order, a ref joins
         // the group whose top member is its below and whose carry equals its own — else it
@@ -562,7 +581,7 @@ impl RefLayout {
         //
         // One name = one reference is the name-keyed contract; the builder authors each
         // name at most once.
-        let mut groups: PositionTable<gix::ObjectId, StoredEdge> = PositionTable::default();
+        let mut groups: RefGroups<gix::ObjectId, ParentIndex> = RefGroups::default();
         let mut grouped = std::collections::HashSet::new();
         for part in &parts {
             let (name, placement) = (&part.name, &part.placement);

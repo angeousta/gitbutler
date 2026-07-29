@@ -233,7 +233,7 @@ pub(crate) struct GraphEditor {
     /// groups standing on it. A reference's position (its `on`, its below, its rank, its
     /// entering edges) is all list structure there, read via [`Self::positioned_on`],
     /// [`Self::below_of`], `positions::ref_depth` and `positions::edges_through`.
-    layout: but_graph::ref_layout::PositionTable<PickIndex, EdgeId>,
+    layout: but_graph::ref_layout::RefGroups<PickIndex, EdgeId>,
     /// The derived children index, parallel to the arena: `children[p]` holds every
     /// `(child, parent number)` edge naming node `p`, sorted. Maintained through
     /// [`Self::update_parents`] — the single seam every parent mutation flows through —
@@ -245,21 +245,21 @@ pub(crate) struct GraphEditor {
     edge_ids: Vec<Vec<EdgeId>>,
     /// The id allocator — monotonically increasing, never reused.
     next_edge_id: u64,
-    /// The workspace pick's REAL parent slots as ingested: `(edge, target)` per slot backed by
-    /// an on-disk parent of the managed workspace commit. A slot stays faithful while its edge
+    /// The workspace pick's REAL parents as ingested: `(edge, target)` per entry backed by
+    /// an on-disk parent of the managed workspace commit. An entry stays faithful while its edge
     /// still targets what it targeted at ingestion; surgery that re-hangs or removes the edge
-    /// revokes it. The rebase writes faithful slots verbatim, so an untouched merge reproduces
+    /// revokes it. The rebase writes faithful entries verbatim, so an untouched merge reproduces
     /// however its parents relate to each other.
-    pub(crate) ws_real_parent_slots: Vec<(EdgeId, PickIndex)>,
-    /// The workspace pick's MINTED parent slots as ingested: the amended-list entries that exist
+    pub(crate) ws_real_parents: Vec<(EdgeId, PickIndex)>,
+    /// The workspace pick's MINTED parents as ingested: the amended-list entries that exist
     /// only in the declaration, one per empty chain. They are lanes, not ancestry, and are never
-    /// written as real parents (see [`WsParentSlot::Minted`]).
-    pub(crate) ws_minted_parent_slots: Vec<(EdgeId, PickIndex)>,
+    /// written as real parents (see [`WsParentKind::Minted`]).
+    pub(crate) ws_minted_parents: Vec<(EdgeId, PickIndex)>,
 }
 
-/// What a live parent slot of the managed workspace pick is, for the write rule.
+/// What a live parent of the managed workspace pick is, for the write rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WsParentSlot {
+pub(crate) enum WsParentKind {
     /// An ingested on-disk parent whose edge is untouched — written verbatim, so a rebase that
     /// changed nothing reproduces the merge byte for byte.
     Faithful,
@@ -306,33 +306,31 @@ impl GraphEditor {
             children,
             edge_ids,
             next_edge_id,
-            ws_real_parent_slots: Vec::new(),
-            ws_minted_parent_slots: Vec::new(),
+            ws_real_parents: Vec::new(),
+            ws_minted_parents: Vec::new(),
         }
     }
 
-    /// Classify each live parent slot of the workspace pick, BY SLOT. Slot-wise is the whole
+    /// Classify each live parent of the workspace pick, BY PARENT INDEX. Index-wise is the whole
     /// point: a real parent and the mint declaring an empty lane can name the same commit, so
     /// answering per target would call the mint faithful and write it — which is how a mint that
     /// reached disk once became permanent and let the merge grow on metadata-only operations.
-    pub(crate) fn ws_parent_slots(&self, ws: PickIndex) -> Vec<WsParentSlot> {
-        let real: HashSet<(EdgeId, PickIndex)> =
-            self.ws_real_parent_slots.iter().copied().collect();
-        let minted: HashSet<(EdgeId, PickIndex)> =
-            self.ws_minted_parent_slots.iter().copied().collect();
+    pub(crate) fn ws_parent_kinds(&self, ws: PickIndex) -> Vec<WsParentKind> {
+        let real: HashSet<(EdgeId, PickIndex)> = self.ws_real_parents.iter().copied().collect();
+        let minted: HashSet<(EdgeId, PickIndex)> = self.ws_minted_parents.iter().copied().collect();
         self.parents(ws)
             .into_iter()
             .enumerate()
-            .map(|(slot, target)| {
-                let Some(edge) = self.edge_id_at(ws, slot) else {
-                    return WsParentSlot::Surgical;
+            .map(|(index, target)| {
+                let Some(edge) = self.edge_id_at(ws, index) else {
+                    return WsParentKind::Surgical;
                 };
                 if minted.contains(&(edge, target)) {
-                    WsParentSlot::Minted
+                    WsParentKind::Minted
                 } else if real.contains(&(edge, target)) {
-                    WsParentSlot::Faithful
+                    WsParentKind::Faithful
                 } else {
-                    WsParentSlot::Surgical
+                    WsParentKind::Surgical
                 }
             })
             .collect()

@@ -13,11 +13,11 @@ use gix::refs::{
     transaction::{Change, LogChange, PreviousValue, RefEdit},
 };
 
-use crate::graph_rebase::graph_editor::{PickIndex, WsParentSlot};
+use crate::graph_rebase::graph_editor::{PickIndex, WsParentKind};
 use crate::graph_rebase::{
     Editor, EditorCore, GraphEditor, Step, SuccessfulRebase,
     cherry_pick::{CherryPickOutcome, cherry_pick, merge_base},
-    util::collect_ordered_parents_with_slots,
+    util::collect_ordered_parents_with_indices,
 };
 
 /// The emitted parent positions of a managed workspace merge that are not writable as real
@@ -98,12 +98,12 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
             // Only resolve the graph parents when we actually need them — a pick with
             // `preserved_parents` already carries its onto-commits.
             let onto_picks: Vec<PickIndex>;
-            let mut onto_slots: Vec<Option<usize>> = Vec::new();
+            let mut onto_indices: Vec<Option<usize>> = Vec::new();
             let mut ontos = match pick.preserved_parents.clone() {
                 Some(ontos) => ontos,
                 None => {
-                    let ordered = collect_ordered_parents_with_slots(&graph, step_idx);
-                    onto_slots = ordered.iter().map(|&(_, slot)| slot).collect();
+                    let ordered = collect_ordered_parents_with_indices(&graph, step_idx);
+                    onto_indices = ordered.iter().map(|&(_, index)| index).collect();
                     onto_picks = ordered.into_iter().map(|(pick, _)| pick).collect();
                     onto_picks
                         .iter()
@@ -117,7 +117,7 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
             };
 
             // The empty-lane write rule below applies only to a managed workspace merge, and
-            // only when its parent slots are graph-backed — a preserved-parents pick carries
+            // only when its parent entries are graph-backed — a preserved-parents pick carries
             // its onto-commits ready-made and is left alone.
             let is_managed_ws_pick = pick.preserved_parents.is_none()
                 && repo
@@ -134,32 +134,32 @@ impl<'meta, M: RefMetadata> Editor<'meta, M> {
                 // The product rule for managed workspace merges, applied at write time: what
                 // gets written is the merge's REAL parents. An empty branch is a declared lane,
                 // not ancestry — git cannot repeat a parent, and order-dependent merge
-                // resolution can drop one contained in another — so a minted slot is never
-                // written, however its commit relates to the others. Faithful slots (ingested
+                // resolution can drop one contained in another — so a minted entry is never
+                // written, however its commit relates to the others. Faithful entries (ingested
                 // real parents, edge untouched) are written verbatim, which keeps a no-op rebase
                 // byte-identical with the product writer instead of "materializing" lanes. Only
                 // what surgery produced is left to judge by containment.
-                // Each onto carries the parent slot it came from, so a verdict lands on the slot
+                // Each onto carries the parent index it came from, so a verdict lands on the entry
                 // it was made about — the emitted order skips and flattens, and a position is not
-                // a slot number.
-                let by_slot = graph.ws_parent_slots(step_idx);
-                let kind = |pos: usize| -> WsParentSlot {
-                    onto_slots
+                // a parent index.
+                let by_index = graph.ws_parent_kinds(step_idx);
+                let kind = |pos: usize| -> WsParentKind {
+                    onto_indices
                         .get(pos)
                         .copied()
                         .flatten()
-                        .and_then(|slot| by_slot.get(slot).copied())
-                        .unwrap_or(WsParentSlot::Surgical)
+                        .and_then(|index| by_index.get(index).copied())
+                        .unwrap_or(WsParentKind::Surgical)
                 };
                 let mut drop: HashSet<usize> = (0..ontos.len())
-                    .filter(|&pos| kind(pos) == WsParentSlot::Minted)
+                    .filter(|&pos| kind(pos) == WsParentKind::Minted)
                     .collect();
                 drop.extend(contained_parents(&repo, &ontos, |pos| {
-                    kind(pos) == WsParentSlot::Faithful
+                    kind(pos) == WsParentKind::Faithful
                 })?);
                 // The merge's link to HISTORY is not a lane. Every lane can be empty — then none
                 // contributes a leg — but the workspace commit still RESTS on its base, and the
-                // slot each lane's anchor names is that resting point. Dropping the last one would
+                // entry each lane's anchor names is that resting point. Dropping the last one would
                 // sever the workspace from the history it is a view of and leave a root commit, so
                 // the floor survives: the merge always keeps a parent.
                 if drop.len() == ontos.len()

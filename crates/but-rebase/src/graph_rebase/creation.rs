@@ -192,11 +192,11 @@ fn build_graph_editor(
         .collect();
 
     let mut step_graph = GraphEditor::adopt(arena);
-    // Split the workspace pick's ingested slots into REAL parents (on disk) and MINTED ones —
+    // Split the workspace pick's ingested parent entries into REAL parents (on disk) and MINTED ones —
     // the amended-list entries that exist only in the declaration, one per empty chain. The merge
     // formula makes the split exact: the amended list is real plus minted as a multiset, with the
     // real ones keeping their relative order, so a greedy in-order match against the disk array
-    // identifies every slot. Recording BOTH is what lets the write rule stay slot-precise — a
+    // identifies every entry. Recording BOTH is what lets the write rule stay per-parent precise — a
     // mint and a real parent can name the same commit, and asking by commit cannot tell them
     // apart, which is how a written mint used to read back as ancestry and become permanent.
     if let Some(ws_id) = workspace_commit_id
@@ -212,18 +212,18 @@ fn build_graph_editor(
             .map(|n| n.parent_ids.iter().copied().collect())
             .unwrap_or_default();
         let ws_parents = step_graph.parents(ws_pick);
-        for (slot, parent) in chain_parents.iter().enumerate() {
+        for (index, parent) in chain_parents.iter().enumerate() {
             let is_real = disk.front() == Some(parent);
             if is_real {
                 disk.pop_front();
             }
             if let (Some(edge), Some(&target)) =
-                (step_graph.edge_id_at(ws_pick, slot), ws_parents.get(slot))
+                (step_graph.edge_id_at(ws_pick, index), ws_parents.get(index))
             {
                 if is_real {
-                    step_graph.ws_real_parent_slots.push((edge, target));
+                    step_graph.ws_real_parents.push((edge, target));
                 } else {
-                    step_graph.ws_minted_parent_slots.push((edge, target));
+                    step_graph.ws_minted_parents.push((edge, target));
                 }
             }
         }
@@ -264,7 +264,7 @@ fn build_graph_editor(
     for ((_, facts), &entry) in stored.facts.iter().zip(&ref_ixs) {
         step_graph.set_ref_ambiguous(entry, facts.ambiguous);
     }
-    for (on, commit_groups) in stored.groups.rows() {
+    for (on, commit_groups) in stored.groups.iter() {
         let key = node_of(on)?;
         let groups = commit_groups
             .iter()
@@ -277,13 +277,13 @@ fn build_graph_editor(
                         but_graph::ref_layout::GroupCarry::Edges(edges) => GroupCarry::Edges(
                             edges
                                 .iter()
-                                .map(|&(id, parent_number)| {
+                                .map(|edge| {
                                     // The stored coordinate resolves to the ingested
                                     // edge's stable id; a coordinate past the live
                                     // parent count has no edge to name and drops.
-                                    Ok(node_of(id).ok().and_then(|child| {
-                                        step_graph.edge_id_at(child, parent_number)
-                                    }))
+                                    Ok(node_of(edge.child)
+                                        .ok()
+                                        .and_then(|child| step_graph.edge_id_at(child, edge.index)))
                                 })
                                 .collect::<Result<Vec<_>>>()?
                                 .into_iter()
