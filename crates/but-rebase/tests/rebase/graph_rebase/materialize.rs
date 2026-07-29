@@ -768,3 +768,42 @@ fn a_detached_worktree_that_moved_since_editor_creation_is_rejected() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn remove_and_drop_materialize_identically_on_merges() -> Result<()> {
+    // A two-parent commit is where the removal verbs could plausibly diverge, and they
+    // don't: eager healing and tombstone resolution produce the same materialized graph.
+    // The verbs differ only in WHEN edges rewire (mid-session vs at rebase).
+    fn outcome(remove: bool) -> Result<String> {
+        let (repo, _tmpdir, mut meta) = crate::fixture_writable("single-commit")?;
+        let base = repo.rev_parse_single("HEAD")?;
+        let tree = base.object()?.into_commit().tree_id()?;
+        let left = repo.commit("HEAD", "left", tree, vec![base.detach()])?;
+        let side = repo.commit("refs/heads/side", "right", tree, vec![base.detach()])?;
+        let merge = repo.commit("HEAD", "merge", tree, vec![left.detach(), side.detach()])?;
+        repo.commit("HEAD", "tip", tree, vec![merge.detach()])?;
+        let ws = Workspace::from_head(
+            &repo,
+            &*meta,
+            but_core::ref_metadata::ProjectMeta::default(),
+            crate::utils::standard_options(),
+        )?
+        .validated()?;
+        let mut editor = Editor::create(ws.commit_graph(), ws.project_meta(), &mut *meta, &repo)?;
+        let subject = editor.select_commit(merge.detach())?;
+        if remove {
+            editor.remove_commit(subject)?;
+        } else {
+            editor.drop_commit(subject)?;
+        }
+        editor.rebase()?.materialize()?;
+        Ok(visualize_commit_graph_all(&repo)?)
+    }
+    let removed = outcome(true)?;
+    let dropped = outcome(false)?;
+    assert_eq!(
+        removed, dropped,
+        "both removal verbs share one materialized outcome"
+    );
+    Ok(())
+}

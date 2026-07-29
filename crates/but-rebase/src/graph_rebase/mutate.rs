@@ -239,7 +239,9 @@ impl<M: RefMetadata> Editor<'_, M> {
 
     /// Drop the pick at `target` in place: the entry tombstones, and the rebase replays
     /// history without it — children resolve through the tombstone to its parents. Unlike
-    /// [`Self::remove_commit`], the surrounding edges are not rewired eagerly.
+    /// [`Self::remove_commit`], the surrounding edges are not rewired eagerly; the
+    /// MATERIALIZED outcome is identical (merges included, pinned by test), so choose by
+    /// whether later same-session operations need to see the healed graph.
     pub fn drop_commit(&mut self, target: CommitSelector) -> Result<()> {
         self.replace(target.inner, Step::None).map(|_| ())
     }
